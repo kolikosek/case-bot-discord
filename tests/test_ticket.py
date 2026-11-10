@@ -222,6 +222,14 @@ class TicketServiceTests(unittest.IsolatedAsyncioTestCase):
         service = service_for(db)
         category = configure(service.store)
         guild = FakeGuild()
+        guild.channels[30].permissions_for = lambda _: discord.Permissions(manage_channels=True)
+        original_create = guild.create_text_channel
+
+        async def create_with_discord_permission_rule(*args, **kwargs):
+            self.assertIsNone(kwargs["overwrites"][guild.me].manage_roles)
+            return await original_create(*args, **kwargs)
+
+        guild.create_text_channel = create_with_discord_permission_rule
         row = reserve(service.store, category, now_seconds())
         first, second = await asyncio.gather(service.open(guild, row), service.open(guild, row))
         self.assertEqual(first["channel_id"], second["channel_id"])

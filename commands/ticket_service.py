@@ -58,7 +58,7 @@ def ticket_overwrites(guild, ticket, category, participants, locked=False):
         guild.default_role: discord.PermissionOverwrite(view_channel=False, **threads),
         role: discord.PermissionOverwrite(**read, **write, **threads),
         guild.me: discord.PermissionOverwrite(**read, send_messages=True, attach_files=True,
-                                              manage_channels=True, manage_roles=True, embed_links=True),
+                                              manage_channels=True, embed_links=True),
     }
     for user_id in {ticket["author_id"], *participants} - {guild.me.id}:
         member = guild.get_member(user_id) or discord.Object(id=user_id, type=discord.Member)
@@ -223,8 +223,8 @@ class TicketService:
                 if getattr(parent, "type", None) != discord.ChannelType.category:
                     raise UserError("Kategoria kanałów została usunięta. Poproś administratora o poprawienie konfiguracji.")
                 permissions = parent.permissions_for(guild.me)
-                if not (permissions.manage_channels and permissions.manage_roles):
-                    raise UserError("Bot potrzebuje w kategorii ticketów uprawnień Zarządzanie kanałami i Zarządzanie rolami. "
+                if not permissions.manage_channels:
+                    raise UserError("Bot potrzebuje w kategorii ticketów uprawnienia Zarządzanie kanałami. "
                                     "Poproś administratora o ich nadanie i otwórz nowy formularz.")
                 phase = "create"
                 channel = await guild.create_text_channel(
@@ -235,6 +235,12 @@ class TicketService:
                 raise UserError("Kanał zgłoszenia ma zmieniony temat lub kategorię. Poproś administratora o ich sprawdzenie.")
             actual = {target.id: value for target, value in channel.overwrites.items()}
             expected = {target.id: value for target, value in overwrites.items()}
+            # Older panels granted this bit to the bot. Discord restricts setting
+            # it in channel overwrites to guild administrators; global Manage
+            # Roles remains responsible for later permission edits.
+            bot_overwrite = actual.get(guild.me.id)
+            if bot_overwrite is not None and bot_overwrite.manage_roles is True:
+                bot_overwrite.manage_roles = None
             if actual != expected:
                 raise UserError("Kanał zgłoszenia ma zmieniony temat lub uprawnienia. Poproś administratora o ich sprawdzenie.")
             self.store.set_channel(ticket["id"], channel.id)
@@ -266,7 +272,7 @@ class TicketService:
             if failed:
                 if isinstance(error, discord.Forbidden):
                     raise UserError("Discord odmówił utworzenia kanału. Administrator musi sprawdzić uprawnienia bota "
-                                    "Zarządzanie kanałami i Zarządzanie rolami w kategorii ticketów. "
+                                    "Zarządzanie kanałami i dostęp do kategorii ticketów. "
                                     "Po poprawieniu uprawnień otwórz nowy formularz.") from error
                 raise UserError("Nie udało się utworzyć kanału. Rezerwacja została zwolniona. "
                                 "Poproś administratora o sprawdzenie konfiguracji i logu bota, a potem spróbuj ponownie.") from error

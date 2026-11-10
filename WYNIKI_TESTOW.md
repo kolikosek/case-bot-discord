@@ -2,9 +2,11 @@
 
 Odtworzono błąd starego tworzenia ticketu. Odmowa HTTP403 pozostawiała rezerwację creating bez kanału i blokowała limit kolejnego formularza. Trwały błąd zwalnia teraz rezerwację, a stare wpisy są uzgadniane przed ponowną próbą. Niepewny wynik po błędzie sieci odzyskuje kanał według znacznika. Kod pierwszego rzeczywistego błędu WispByte wymaga sprawdzenia w jego logu.
 
+Generator uprawnień dodatkowo ustawiał bit MANAGE_ROLES w nadpisaniu kanału bota. Dokumentacja Discorda dopuszcza takie nadpisanie tylko administratorowi serwera. Usunięto bit i sprawdzono tworzenie przy samym Manage Channels w kategorii. Starsze kanały z tym nadpisaniem są rozpoznawane przy odzyskiwaniu. Źródło [Discord Create Guild Channel](https://docs.discord.com/developers/resources/guild#create-guild-channel).
+
 Saldo sklepowe i zmiany jego kwalifikowanej części są zapisane w SQLite. Migracja odtwarza je z historii, a dodatnie korekty i przelewy zwiększają saldo ogólne. Zakup wymaga wystarczającego salda sklepowego. Refundy sklepu i anulowanie bitwy przywracają oryginalną kwalifikowaną część. Wygrane i sprzedaż skinów są sklasyfikowane jako zarobek.
 
-Przeszło dziewięć różnych celowanych testów. Obejmują naprawę starych rezerwacji ticketów, odmowę tworzenia, utracone potwierdzenie i równoległe formularze oraz saldo sklepu, odtworzenie historii, refundy, przelewy, anulowanie bitwy i równoczesne wydatki. bot.py --check ładuje wszystkie moduły. Próby wykonano lokalnie.
+Celowane testy przeszły. Obejmują naprawę starych rezerwacji ticketów, odmowę tworzenia, utracone potwierdzenie i równoległe formularze oraz saldo sklepu, odtworzenie historii, refundy, przelewy, anulowanie bitwy i równoczesne wydatki. bot.py --check ładuje wszystkie moduły. Próby wykonano lokalnie.
 
 ---
 # Dłuższy czas na droższe napady — 9 listopada 2026
@@ -93,6 +95,7 @@ Nie uruchamiano bota na tokenie użytkownika. Rzeczywiste odtwarzanie przez DAVE
 4. Sprawdzić link YouTube, dwa utwory w kolejce, skip i stop.
 
 Jeżeli problem pozostanie, potrzebny jest aktualny /music status i logi music.voice.dependencies, music.voice.ready, music.play, music.track.end. Licznik pakietów potwierdza ich odczyt ze źródła, nie dotarcie do Discorda ani słyszalność. Instrukcja instalacji jest w MUZYKA_WISPBYTE.md.
+
 
 
 
