@@ -1,0 +1,13 @@
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    environment:
+      BOT_DB_PATH: /app/data/bot.sqlite3
+    volumes:
+      - bot-data:/app/data
+
+volumes:
+  bot-data:

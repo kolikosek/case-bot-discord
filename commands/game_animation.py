@@ -1,0 +1,63 @@
+"""Small, rate-friendly message animations shared by cases and battles."""
+import asyncio
+from itertools import islice
+import logging
+import math
+
+import aiohttp
+import discord
+
+
+log = logging.getLogger("discordbot.game.animation")
+MIN_FRAME_DELAY = 0.8
+MAX_FRAME_DELAY = 3.0
+MAX_FRAMES = 64
+FRAME_EDIT_TIMEOUT = 8
+NETWORK_ERRORS = (discord.HTTPException, OSError, TimeoutError, aiohttp.ClientError)
+
+
+class AnimationFrame(discord.Embed):
+    """An ordinary Discord embed with local-only presentation timing."""
+    __slots__ = ("duration",)
+
+    def __init__(self, *, duration=MIN_FRAME_DELAY, **kwargs):
+        super().__init__(**kwargs)
+        self.duration = duration
+
+    @classmethod
+    def from_embed(cls, embed, *, duration=MIN_FRAME_DELAY):
+        frame = cls.from_dict(embed.to_dict())
+        frame.duration = duration
+        return frame
+
+
+def frame_delay(frame, fallback=MIN_FRAME_DELAY):
+    try:
+        interval = float(getattr(frame, "duration", fallback))
+    except (TypeError, ValueError, OverflowError):
+        interval = MIN_FRAME_DELAY
+    if not math.isfinite(interval):
+        interval = MIN_FRAME_DELAY
+    return max(MIN_FRAME_DELAY, min(MAX_FRAME_DELAY, interval))
+
+
+def animation_duration(frames, *, delay=MIN_FRAME_DELAY):
+    return sum(frame_delay(frame, delay) for frame in islice(frames, MAX_FRAMES))
+
+
+async def animate_frames(edit, frames, *, delay=MIN_FRAME_DELAY):
+    """Show cosmetic frames; the caller always owns final-result publication.
+
+    The final transient frame also gets a pause so a result is not instantly
+    overwritten. Cancellation is deliberately propagated to the owning cog.
+    """
+    for frame in islice(frames, MAX_FRAMES):
+        try:
+            async with asyncio.timeout(FRAME_EDIT_TIMEOUT):
+                await edit(embed=frame, view=None, allowed_mentions=discord.AllowedMentions.none())
+        except NETWORK_ERRORS as error:
+            # HTTP errors can carry webhook URLs. Never copy their text to logs.
+            log.warning("animation.frame.failed type=%s", type(error).__name__)
+            return False
+        await asyncio.sleep(frame_delay(frame, delay))
+    return True
