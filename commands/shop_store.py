@@ -132,7 +132,12 @@ class ShopStore:
                             (state, int(time.time()), actor, purchase_id))
             # Release the pending hold before crediting the refund.
             if refund:
-                self.core.change_balance(guild_id, purchase["user_id"], purchase["price"], "shop_refund", f"shop:{purchase_id}", actor)
+                ledger = self.db.execute("""SELECT shop_delta FROM game_ledger
+                    WHERE guild_id=? AND user_id=? AND kind='shop_purchase' AND reference=? ORDER BY id LIMIT 1""",
+                    (guild_id, purchase["user_id"], purchase["request_id"])).fetchone()
+                eligible_refund = min(purchase["price"], max(0, -ledger["shop_delta"])) if ledger else 0
+                self.core.change_balance(guild_id, purchase["user_id"], purchase["price"], "shop_refund", f"shop:{purchase_id}", actor,
+                                         shop_delta=eligible_refund)
             return self.get(guild_id, purchase_id)
 
     def retry_later(self, guild_id, purchase_id, error):

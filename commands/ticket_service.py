@@ -8,6 +8,7 @@ from html import escape
 from urllib.parse import urlsplit
 
 import discord
+import aiohttp
 
 from commands.ticket_store import TicketStore, now_seconds
 from utils.common import UserError, admin, has_role, log_error
@@ -200,23 +201,36 @@ class TicketService:
             raise UserError("Zgłoszenie nie zostało utworzone. Użyj nowego formularza.")
         if ticket["status"] != "creating":
             return ticket
+        channel = None
+        confirmed_absent = False
+        phase = "lookup"
         try:
-            category = self.category(ticket)
             marker = f"discordbot-ticket:{guild.id}:{ticket['id']}"
-            overwrites = ticket_overwrites(guild, ticket, category, [])
             channel = await self.get_channel(guild, ticket["channel_id"])
             if channel is None:
                 channel = next((item for item in await guild.fetch_channels()
                                 if is_text(item) and item.topic == marker), None)
-                if channel is None:
-                    parent = await self.get_channel(guild, category["parent_id"])
-                    if getattr(parent, "type", None) != discord.ChannelType.category:
-                        self.store.status(ticket["id"], "failed")
-                        raise UserError("Kategoria kanałów została usunięta. Poproś administratora o poprawienie konfiguracji.")
-                    channel = await guild.create_text_channel(
-                        f"ticket-{ticket['number']}", category=parent, topic=marker, overwrites=overwrites,
-                        reason=f"Utworzenie zgłoszenia #{ticket['number']}",
-                    )
+                confirmed_absent = channel is None
+            if is_text(channel) and channel.topic == marker:
+                self.store.set_channel(ticket["id"], channel.id)
+            phase = "configuration"
+            category = self.category(ticket)
+            if category is None:
+                raise UserError("Kategoria zgłoszenia jest niedostępna. Poproś administratora o poprawienie konfiguracji.")
+            overwrites = ticket_overwrites(guild, ticket, category, [])
+            if channel is None:
+                parent = await self.get_channel(guild, category["parent_id"])
+                if getattr(parent, "type", None) != discord.ChannelType.category:
+                    raise UserError("Kategoria kanałów została usunięta. Poproś administratora o poprawienie konfiguracji.")
+                permissions = parent.permissions_for(guild.me)
+                if not (permissions.manage_channels and permissions.manage_roles):
+                    raise UserError("Bot potrzebuje w kategorii ticketów uprawnień Zarządzanie kanałami i Zarządzanie rolami. "
+                                    "Poproś administratora o ich nadanie i otwórz nowy formularz.")
+                phase = "create"
+                channel = await guild.create_text_channel(
+                    f"ticket-{ticket['number']}", category=parent, topic=marker, overwrites=overwrites,
+                    reason=f"Utworzenie zgłoszenia #{ticket['number']}",
+                )
             if not is_text(channel) or channel.topic != marker or channel.category_id != category["parent_id"]:
                 raise UserError("Kanał zgłoszenia ma zmieniony temat lub kategorię. Poproś administratora o ich sprawdzenie.")
             actual = {target.id: value for target, value in channel.overwrites.items()}
@@ -224,6 +238,7 @@ class TicketService:
             if actual != expected:
                 raise UserError("Kanał zgłoszenia ma zmieniony temat lub uprawnienia. Poproś administratora o ich sprawdzenie.")
             self.store.set_channel(ticket["id"], channel.id)
+            phase = "form"
             heading = f"Formularz zgłoszenia #{ticket['number']}"
             if not await find_own_message(channel, heading, ticket["created_at"], guild.me.id):
                 embed = discord.Embed(description=f"Autor <@{ticket['author_id']}> · {category['label']}")
@@ -234,12 +249,41 @@ class TicketService:
             opened = self.store.get(ticket["id"])
             await self.refresh(guild, opened, channel)
             return opened
-        except (discord.HTTPException, UserError) as error:
-            self.store.retry_later(ticket["id"], now_seconds() + 120)
+        except (discord.HTTPException, UserError, OSError, TimeoutError, aiohttp.ClientError,
+                TypeError, ValueError, AttributeError) as error:
+            permanent = (isinstance(error, (UserError, TypeError, ValueError, AttributeError))
+                         or isinstance(error, discord.HTTPException) and 400 <= error.status < 500 and error.status != 429)
+            failed = confirmed_absent and channel is None and permanent
+            if failed:
+                self.store.status(ticket["id"], "failed")
+            else:
+                self.store.retry_later(ticket["id"], now_seconds() + 120)
+            log.warning("ticket.open.failed guild=%s ticket=%s phase=%s released=%s status=%s code=%s",
+                        guild.id, ticket["id"], phase, failed, getattr(error, "status", None), getattr(error, "code", None))
             if isinstance(error, UserError):
                 raise
             log_error(log, "Nie udało się utworzyć kanału", error)
+            if failed:
+                if isinstance(error, discord.Forbidden):
+                    raise UserError("Discord odmówił utworzenia kanału. Administrator musi sprawdzić uprawnienia bota "
+                                    "Zarządzanie kanałami i Zarządzanie rolami w kategorii ticketów. "
+                                    "Po poprawieniu uprawnień otwórz nowy formularz.") from error
+                raise UserError("Nie udało się utworzyć kanału. Rezerwacja została zwolniona. "
+                                "Poproś administratora o sprawdzenie konfiguracji i logu bota, a potem spróbuj ponownie.") from error
             raise UserError("Tworzenie zgłoszenia zostanie ponowione, kiedy Discord odzyska dostęp.") from error
+
+    async def recover_opening(self, guild, author_id, cat_key):
+        """Reconcile an older reservation before a new form reaches the quota check."""
+        for pending in self.store.creating_for(guild.id, author_id, cat_key):
+            try:
+                opened = await self.open(guild, pending)
+            except UserError:
+                if self.store.get(pending["id"])["status"] != "failed":
+                    raise
+            else:
+                if opened["status"] in {"open", "closing", "closed"}:
+                    return opened
+        return None
 
     async def open(self, guild, reserved):
         async with self.locked(reserved["id"]) as ticket:

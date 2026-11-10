@@ -52,6 +52,7 @@ class Economy(commands.Cog):
         account = self.store.account(interaction.guild_id, target.id)
         stats = self.store.stats(interaction.guild_id, target.id)
         embed = discord.Embed(title="🪙 Portfel gracza", description=f"<@{target.id}>\n**{coins(account['balance'])}**", colour=ECONOMY)
+        embed.add_field(name="🛍️ Dostępne w sklepie", value=f"**{coins(account['shop_eligible'])}**")
         embed.add_field(name="🎒 Ekwipunek", value=f"{stats.get('inventory_count', 0)} skinów\n{coins(stats.get('inventory_value', 0))}")
         now = time.time()
         daily_at = account.get("daily_at")

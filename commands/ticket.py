@@ -46,6 +46,7 @@ class TicketForm(SafeModal):
         super().__init__(title=f"🎫 {category['label'][:40]}", custom_id=f"ticket:form:{form['id']}", timeout=600)
         self.cog = cog
         self.form_id = form["id"]
+        self.cat_key = category["cat_key"]
         self.inputs = []
         for question in json.loads(form["questions"]):
             field = discord.ui.TextInput(
@@ -57,10 +58,12 @@ class TicketForm(SafeModal):
     async def on_submit(self, interaction):
         require_module(interaction, "ticket")
         await defer(interaction)
-        reserved = self.cog.service.store.reserve(
-            self.form_id, interaction.guild_id, interaction.user.id, [field.value.strip() for field in self.inputs], now_seconds()
-        )
-        ticket = await self.cog.service.open(interaction.guild, reserved)
+        ticket = await self.cog.service.recover_opening(interaction.guild, interaction.user.id, self.cat_key)
+        if ticket is None:
+            reserved = self.cog.service.store.reserve(
+                self.form_id, interaction.guild_id, interaction.user.id, [field.value.strip() for field in self.inputs], now_seconds()
+            )
+            ticket = await self.cog.service.open(interaction.guild, reserved)
         if ticket["status"] not in {"open", "closing", "closed"}:
             raise UserError("Ten formularz został już wykorzystany. Otwórz nowy z panelu.")
         await reply(interaction, embed=discord.Embed(

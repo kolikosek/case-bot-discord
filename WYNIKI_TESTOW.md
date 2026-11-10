@@ -1,3 +1,12 @@
+# Tickety i saldo sklepu — 10 listopada 2026
+
+Odtworzono błąd starego tworzenia ticketu. Odmowa HTTP403 pozostawiała rezerwację creating bez kanału i blokowała limit kolejnego formularza. Trwały błąd zwalnia teraz rezerwację, a stare wpisy są uzgadniane przed ponowną próbą. Niepewny wynik po błędzie sieci odzyskuje kanał według znacznika. Kod pierwszego rzeczywistego błędu WispByte wymaga sprawdzenia w jego logu.
+
+Saldo sklepowe i zmiany jego kwalifikowanej części są zapisane w SQLite. Migracja odtwarza je z historii, a dodatnie korekty i przelewy zwiększają saldo ogólne. Zakup wymaga wystarczającego salda sklepowego. Refundy sklepu i anulowanie bitwy przywracają oryginalną kwalifikowaną część. Wygrane i sprzedaż skinów są sklasyfikowane jako zarobek.
+
+Przeszło dziewięć różnych celowanych testów. Obejmują naprawę starych rezerwacji ticketów, odmowę tworzenia, utracone potwierdzenie i równoległe formularze oraz saldo sklepu, odtworzenie historii, refundy, przelewy, anulowanie bitwy i równoczesne wydatki. bot.py --check ładuje wszystkie moduły. Próby wykonano lokalnie.
+
+---
 # Dłuższy czas na droższe napady — 9 listopada 2026
 
 Nowe limity od Kasyna do Skarbca to 63, 62, 61, 60 i 59 sekund. Największa zmiana wynosi 15 sekund, czyli około 34%. Limity maleją w kolejności rosnącej ceny. Zapisane próby mają własny termin, a nowe korzystają z aktualnego katalogu.
@@ -84,6 +93,7 @@ Nie uruchamiano bota na tokenie użytkownika. Rzeczywiste odtwarzanie przez DAVE
 4. Sprawdzić link YouTube, dwa utwory w kolejce, skip i stop.
 
 Jeżeli problem pozostanie, potrzebny jest aktualny /music status i logi music.voice.dependencies, music.voice.ready, music.play, music.track.end. Licznik pakietów potwierdza ich odczyt ze źródła, nie dotarcie do Discorda ani słyszalność. Instrukcja instalacji jest w MUZYKA_WISPBYTE.md.
+
 
 
 

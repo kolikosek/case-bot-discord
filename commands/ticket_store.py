@@ -206,6 +206,12 @@ class TicketStore:
             (guild_id, author_id, except_id, key, key),
         ).fetchall()
 
+    def creating_for(self, guild_id, author_id, key):
+        return self.db.execute(
+            """SELECT * FROM tickets WHERE guild_id=? AND author_id=? AND cat_key=?
+               AND status='creating' ORDER BY id""", (guild_id, author_id, key),
+        ).fetchall()
+
     def reserve(self, form_id, guild_id, author_id, answers, now):
         with self.transaction():
             existing = self.db.execute(

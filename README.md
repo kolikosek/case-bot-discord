@@ -68,6 +68,10 @@ Otwieranie, przelewy, sprzedaż i nagrody są transakcjami. Ponowienie tej samej
 
 ### Sklep z nagrodami i rangami
 
+Portfel i sklep pokazują **Dostępne w sklepie**. Ta kwota uwzględnia zarobione monety. Przelewy oraz dodatnie korekty administracji zwiększają saldo ogólne. Przy pierwszym uruchomieniu tej wersji bot odtwarza saldo sklepowe z historii operacji. Zwroty zakupu i wpisowego bitew przywracają właściwy rodzaj monet. Zwykłe wydatki wykorzystują najpierw część przelewową i administracyjną.
+
+Wygrane w kasynie, łupy z napadów i sprzedaż skinów są traktowane jako zarobek. Ta reguła klasyfikuje wpływy do portfela.
+
 `/sklep` albo przycisk **Sklep** w `/ekonomia` otwiera oferty na tym serwerze. Gracz wybiera ofertę, sprawdza opis i cenę, a potem potwierdza zakup. **Moje zakupy** pokazuje zapisane potwierdzenia oraz stan realizacji. Edycja lub wyłączenie oferty unieważnia stare potwierdzenie, więc zakup wymaga odświeżenia aktualnych warunków.
 
 Administrator konfiguruje sklep w tym samym panelu:

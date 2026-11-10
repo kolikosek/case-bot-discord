@@ -294,8 +294,11 @@ class Shop(commands.Cog):
         require_module(interaction, "economy")
         await defer(interaction)
         view = ShopView(self, interaction.guild_id, interaction.user.id, page=page, administrator=admin(interaction))
-        balance = self.bot.game_store.account(interaction.guild_id, interaction.user.id)["balance"]
-        text = f"Portfel · **{coins(balance)}**\nWybierz nagrodę lub rangę z listy. Każdy zakup wymaga potwierdzenia.\n\n"
+        account = self.bot.game_store.account(interaction.guild_id, interaction.user.id)
+        text = (f"Portfel · **{coins(account['balance'])}**\n"
+                f"Dostępne w sklepie · **{coins(account['shop_eligible'])}**\n"
+                "Sklep pobiera monety z zarobionej części portfela.\n"
+                "Wybierz nagrodę lub rangę z listy. Każdy zakup wymaga potwierdzenia.\n\n")
         if admin(interaction):
             text += "Administracja: dodawaj oferty przyciskami. Edytowanie i wyłączanie znajdziesz po wybraniu oferty."
         embed = action_embed("🛒 Sklep serwerowy", text, colour=ECONOMY)

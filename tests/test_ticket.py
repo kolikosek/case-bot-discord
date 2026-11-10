@@ -79,7 +79,8 @@ class FakeGuild:
         self.me = discord.Object(id=90, type=discord.Member)
         self.default_role = discord.Object(id=10, type=discord.Role)
         self.role = discord.Object(id=20, type=discord.Role)
-        self.channels = {30: SimpleNamespace(id=30, type=discord.ChannelType.category)}
+        self.channels = {30: SimpleNamespace(id=30, type=discord.ChannelType.category,
+                                             permissions_for=lambda _: discord.Permissions.all())}
         self.creations = 0
         self.members = {}
 
@@ -165,6 +166,56 @@ class TicketStoreTests(unittest.TestCase):
 
 
 class TicketServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creation_forbidden_releases_slot_and_recovers_legacy_reservation(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                db = open_database()
+                self.addCleanup(db.close)
+                service = service_for(db)
+                category = configure(service.store)
+                guild = FakeGuild()
+                row = reserve(service.store, category, now_seconds())
+                original_create = guild.create_text_channel
+                denied = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"),
+                                            {"code": 50013, "message": "Missing Permissions"})
+                guild.create_text_channel = AsyncMock(side_effect=denied)
+                with self.assertLogs("discordbot.ticket", level="WARNING"):
+                    if legacy:
+                        self.assertIsNone(await service.recover_opening(guild, 50, category["cat_key"]))
+                    else:
+                        with self.assertRaisesRegex(UserError, "odmówił"):
+                            await service.open(guild, row)
+                self.assertEqual(service.store.get(row["id"])["status"], "failed")
+                self.assertFalse(service.store.occupancy(10, 50, category["cat_key"]))
+                fresh = reserve(service.store, category, now_seconds())
+                guild.create_text_channel = original_create
+                opened = await service.open(guild, fresh)
+                self.assertEqual(opened["status"], "open")
+                self.assertEqual(guild.creations, 1)
+
+    async def test_retry_recovers_created_channel_after_lost_acknowledgement(self):
+        db = open_database()
+        self.addCleanup(db.close)
+        service = service_for(db)
+        category = configure(service.store)
+        guild = FakeGuild()
+        row = reserve(service.store, category, now_seconds())
+        original_create = guild.create_text_channel
+
+        async def lost_acknowledgement(*args, **kwargs):
+            await original_create(*args, **kwargs)
+            raise discord.HTTPException(SimpleNamespace(status=502, reason="Bad Gateway"), "lost")
+
+        guild.create_text_channel = AsyncMock(side_effect=lost_acknowledgement)
+        with self.assertLogs("discordbot.ticket", level="WARNING"):
+            with self.assertRaisesRegex(UserError, "ponowione"):
+                await service.open(guild, row)
+        self.assertEqual(service.store.get(row["id"])["status"], "creating")
+        opened = await service.recover_opening(guild, 50, category["cat_key"])
+        self.assertEqual((opened["status"], opened["channel_id"]), ("open", 70))
+        self.assertEqual(guild.creations, 1)
+        guild.create_text_channel.assert_awaited_once()
+
     async def test_parallel_submits_create_only_one_channel(self):
         db = open_database()
         self.addCleanup(db.close)

@@ -14,6 +14,7 @@ from .case_catalog import get_case, roll_drop
 # SQLite's exact signed-integer range; casino has no separate stake ceiling.
 MAX_BALANCE = 2**63 - 1
 START_BALANCE = 1000
+SHOP_RESTRICTED_KINDS = {"transfer_in", "transfer", "admin", "adjust"}
 SCHEMA = """
 CREATE TABLE game_accounts (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
@@ -72,6 +73,11 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _battle_reference_id(reference):
+    parts = str(reference).split(":", 2)
+    return parts[1] if len(parts) == 3 and parts[0] == "battle" and parts[1].isdigit() else None
+
+
 def _inventory_id_set(values):
     ids = set()
     try:
@@ -89,6 +95,7 @@ class GameStore:
         self.db = db
         migrate(db, "game", 1, SCHEMA)
         self._expand_balance_range()
+        self._separate_shop_balance()
 
     def _expand_balance_range(self):
         if self.db.execute("SELECT 1 FROM schema_migrations WHERE module='game' AND version=2").fetchone():
@@ -125,6 +132,54 @@ class GameStore:
         finally:
             self.db.execute(f"PRAGMA foreign_keys={foreign_keys}")
 
+    def _separate_shop_balance(self):
+        if self.db.execute("SELECT 1 FROM schema_migrations WHERE module='game' AND version=3").fetchone():
+            return
+        with self.transaction():
+            if self.db.execute("SELECT 1 FROM schema_migrations WHERE module='game' AND version=3").fetchone():
+                return
+            self.db.execute("""ALTER TABLE game_accounts ADD COLUMN shop_eligible INTEGER NOT NULL DEFAULT 0
+                CHECK(typeof(shop_eligible)='integer' AND shop_eligible>=0 AND shop_eligible<=balance)""")
+            self.db.execute("""ALTER TABLE game_ledger ADD COLUMN shop_delta INTEGER NOT NULL DEFAULT 0
+                CHECK(typeof(shop_delta)='integer')""")
+            refunds = {}
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shop_purchases'").fetchone():
+                refunds = {(row["guild_id"], row["user_id"], f"shop:{row['id']}"): row["request_id"]
+                           for row in self.db.execute("SELECT id,guild_id,user_id,request_id FROM shop_purchases")}
+            eligible = {}
+            purchases = {}
+            battle_entries = {}
+            for row in self.db.execute("SELECT * FROM game_ledger ORDER BY id"):
+                key = (row["guild_id"], row["user_id"])
+                amount, balance = row["amount"], row["balance_after"]
+                previous = min(eligible.get(key, 0), max(0, balance - amount))
+                kind = row["kind"].casefold()
+                if amount > 0:
+                    credit = 0 if kind in SHOP_RESTRICTED_KINDS else amount
+                    if kind == "shop_refund":
+                        original = refunds.get((*key, row["reference"]))
+                        credit = min(amount, purchases.get((*key, original), 0))
+                    elif kind == "battle_refund":
+                        battle_id = _battle_reference_id(row["reference"])
+                        credit = min(amount, battle_entries.pop((*key, battle_id), 0))
+                    current = min(balance, previous + credit)
+                elif kind == "shop_purchase":
+                    current = max(0, previous + amount)
+                    purchases[(*key, row["reference"])] = previous - current
+                else:
+                    # Ordinary spending consumes restricted coins first.
+                    current = min(previous, balance)
+                    if kind == "battle_entry":
+                        battle_id = _battle_reference_id(row["reference"])
+                        battle_entries[(*key, battle_id)] = previous - current
+                eligible[key] = current
+                self.db.execute("UPDATE game_ledger SET shop_delta=? WHERE id=?", (current - previous, row["id"]))
+            for row in self.db.execute("SELECT guild_id,user_id,balance FROM game_accounts"):
+                key = (row["guild_id"], row["user_id"])
+                self.db.execute("UPDATE game_accounts SET shop_eligible=? WHERE guild_id=? AND user_id=?",
+                                (min(row["balance"], eligible.get(key, 0)), *key))
+            self.db.execute("INSERT INTO schema_migrations VALUES ('game',3)")
+
     @contextmanager
     def transaction(self):
         if self.db.in_transaction:
@@ -143,13 +198,13 @@ class GameStore:
             raise RuntimeError("ensure_account wymaga aktywnej transakcji.")
         now = time.time()
         inserted = self.db.execute("""INSERT OR IGNORE INTO game_accounts
-            (guild_id,user_id,balance,created_at) VALUES (?,?,?,?)""",
-            (guild_id, user_id, START_BALANCE, now)).rowcount
+            (guild_id,user_id,balance,shop_eligible,created_at) VALUES (?,?,?,?,?)""",
+            (guild_id, user_id, START_BALANCE, START_BALANCE, now)).rowcount
         if inserted:
             self.db.execute("""INSERT INTO game_ledger
-                (guild_id,user_id,kind,amount,balance_after,reference,created_at)
-                VALUES (?,?,'start',?,?,?,?)""",
-                (guild_id, user_id, START_BALANCE, START_BALANCE, "welcome", now))
+                (guild_id,user_id,kind,amount,balance_after,reference,created_at,shop_delta)
+                VALUES (?,?,'start',?,?,?,?,?)""",
+                (guild_id, user_id, START_BALANCE, START_BALANCE, "welcome", now, START_BALANCE))
         return dict(self.db.execute("SELECT * FROM game_accounts WHERE guild_id=? AND user_id=?",
                                     (guild_id, user_id)).fetchone())
 
@@ -184,7 +239,7 @@ class GameStore:
                 total += row[0]
         return total
 
-    def change_balance(self, guild_id, user_id, delta, kind, reference, actor=None):
+    def change_balance(self, guild_id, user_id, delta, kind, reference, actor=None, *, shop_delta=None):
         _integer(delta, -MAX_BALANCE, MAX_BALANCE, "Kwota wykracza poza zakres ekonomii.")
         account = self.ensure_account(guild_id, user_id)
         result = account["balance"] + delta
@@ -192,12 +247,35 @@ class GameStore:
             raise UserError(f"Brakuje monet. Masz {account['balance']:,}, a potrzebujesz {-delta:,}.".replace(",", " "))
         if result + self.held_balance(guild_id, user_id) > MAX_BALANCE:
             raise UserError("Ta operacja przekroczyłaby techniczny zakres zapisu monet po rozliczeniu gier i zwrotów.")
-        self.db.execute("UPDATE game_accounts SET balance=? WHERE guild_id=? AND user_id=?",
-                        (result, guild_id, user_id))
+        eligible = account["shop_eligible"]
+        classified_kind = str(kind).casefold()
+        if delta < 0 and classified_kind == "shop_purchase" and eligible < -delta:
+            raise UserError(f"Na zakupy masz {eligible:,} monet. Przelewy i dodatnie korekty administracji nie są dostępne w sklepie.".replace(",", " "))
+        if shop_delta is None:
+            if delta > 0:
+                if classified_kind == "battle_refund":
+                    battle_id = _battle_reference_id(reference)
+                    entry = self.db.execute("""SELECT shop_delta FROM game_ledger
+                        WHERE guild_id=? AND user_id=? AND kind='battle_entry' AND reference LIKE ?
+                        ORDER BY id DESC LIMIT 1""", (guild_id, user_id, f"battle:{battle_id}:seat:%")).fetchone()
+                    shop_delta = min(delta, max(0, -entry["shop_delta"])) if entry else 0
+                else:
+                    shop_delta = 0 if classified_kind in SHOP_RESTRICTED_KINDS else delta
+            elif classified_kind == "shop_purchase":
+                shop_delta = delta
+            else:
+                shop_delta = min(eligible, result) - eligible
+        else:
+            _integer(shop_delta, min(0, delta), max(0, delta), "Nieprawidłowe rozliczenie monet sklepowych.")
+        eligible += shop_delta
+        if not 0 <= eligible <= result:
+            raise UserError("Rozliczenie monet sklepowych przekracza dostępne saldo.")
+        self.db.execute("UPDATE game_accounts SET balance=?,shop_eligible=? WHERE guild_id=? AND user_id=?",
+                        (result, eligible, guild_id, user_id))
         self.db.execute("""INSERT INTO game_ledger
-            (guild_id,user_id,kind,amount,balance_after,reference,actor,created_at)
-            VALUES (?,?,?,?,?,?,?,?)""",
-            (guild_id, user_id, str(kind), delta, result, str(reference), actor, time.time()))
+            (guild_id,user_id,kind,amount,balance_after,reference,actor,created_at,shop_delta)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (guild_id, user_id, str(kind), delta, result, str(reference), actor, time.time(), shop_delta))
         return result
 
     def grant_item(self, guild_id, user_id, drop, source, reference):
