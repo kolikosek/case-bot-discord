@@ -2,7 +2,7 @@
 import discord
 
 from utils.common import SafeModal, SafeView, UserError, defer, reply
-from utils.style import ACCENT, DANGER, SUCCESS
+from utils.style import ACCENT, DANGER, SUCCESS, card
 
 
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -17,7 +17,7 @@ USER_ACTIONS = {
 
 def room_embed(channel, room):
     name = discord.utils.escape_mentions(discord.utils.escape_markdown(channel.name))
-    embed = discord.Embed(title="🏠 Twój kanał głosowy", description=(
+    embed = card("Kanały głosowe", title="🏠 Twój kanał głosowy", description=(
         f"**{name}**\n"
         "Zarządzaj kanałem z tego czatu. Przyciski obsługuje właściciel lub administrator."
     ), colour=ACCENT)
@@ -25,6 +25,8 @@ def room_embed(channel, room):
     embed.add_field(name="👥 Uczestnicy", value=f"{len(channel.members)} / {room['user_limit'] or 'bez limitu'}")
     embed.add_field(name="🔐 Dołączanie", value="🔒 Tylko zaproszeni" if room["locked"] else "🔓 Zgodnie z dostępem kategorii")
     embed.add_field(name="👁️ Widoczność", value="🙈 Ukryty przed pozostałymi" if room["hidden"] else "👀 Zgodnie z dostępem kategorii")
+    access = tuple(room.get("access", {}).values())
+    embed.add_field(name="📋 Wyjątki dostępu", value=f"{access.count('allow')} zaproszeń · {access.count('block')} blokad")
     embed.add_field(name="📌 Warto wiedzieć", value=(
         "Zaproszone osoby mogą wejść również po zamknięciu kanału. Administratorzy zachowują swoje uprawnienia. "
         "Pusty kanał zostanie usunięty automatycznie."
@@ -170,7 +172,7 @@ class RoomPanel(SafeView):
     async def choose_user(self, interaction, action):
         room, _ = self.cog.service.context(interaction)
         title, text, _ = USER_ACTIONS[action]
-        await reply(interaction, embed=discord.Embed(title=title, description=text, colour=ACCENT),
+        await reply(interaction, embed=card("Kanały głosowe", title=title, description=text, colour=ACCENT),
                     view=RoomUserView(self.cog, room, interaction.user.id, action))
 
     @discord.ui.button(label="Nazwa", emoji="✏️", style=discord.ButtonStyle.secondary, custom_id="tempvoice:rename", row=0)
@@ -223,10 +225,24 @@ class RoomPanel(SafeView):
     async def refresh(self, interaction, button):
         await self.run_action(interaction, "refresh", message="🔄 Odświeżono panel kanału.")
 
+    @discord.ui.button(label="Lista dostępu", emoji="📋", style=discord.ButtonStyle.secondary,
+                       custom_id="tempvoice:access", row=3)
+    async def access(self, interaction, button):
+        room, _ = self.cog.service.context(interaction)
+        embed = card("Kanały głosowe", title="📋 Dostęp do kanału", description="Osobiste zaproszenia i blokady dla tego pokoju.",
+                              colour=ACCENT)
+        for rule, title in (("allow", "✅ Zaproszeni"), ("block", "⛔ Zablokowani")):
+            users = [f"<@{user_id}>" for user_id, value in room["access"].items() if value == rule]
+            summary = ", ".join(users[:20]) or "Brak"
+            if len(users) > 20:
+                summary += f" i {len(users) - 20} kolejnych"
+            embed.add_field(name=title, value=summary, inline=False)
+        await reply(interaction, embed=embed)
+
     @discord.ui.button(label="Usuń kanał", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id="tempvoice:delete", row=3)
     async def delete(self, interaction, button):
         room, _ = self.cog.service.context(interaction)
-        embed = discord.Embed(title="🗑️ Usunąć kanał?", description=(
+        embed = card("Kanały głosowe", title="🗑️ Usunąć kanał?", description=(
             "Kanał głosowy i jego czat zostaną usunięte. Wszyscy uczestnicy zostaną rozłączeni."
         ), colour=DANGER)
         await reply(interaction, embed=embed, view=DeleteRoomView(self.cog, room, interaction.user.id))

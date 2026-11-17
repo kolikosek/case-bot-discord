@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.common import UserError, admin, defer, log_error, reply
-from utils.style import ACCENT, SUCCESS
+from utils.style import ACCENT, SUCCESS, card
 from .temp_voice_service import TempVoiceService
 from .temp_voice_ui import NO_MENTIONS, RoomPanel, room_embed
 
@@ -24,7 +24,7 @@ def settings_embed(settings, *, changed=False):
     category = settings.get("category_id")
     limit = settings.get("limit", settings.get("default_limit", settings.get("user_limit", 0)))
     private = settings.get("private", settings.get("default_private", False))
-    embed = discord.Embed(title="✅ Zapisano tworzenie kanałów" if changed else "🔊 Kanały tworzone po dołączeniu",
+    embed = card("Kanały głosowe", title="✅ Zapisano tworzenie kanałów" if changed else "🔊 Kanały tworzone po dołączeniu",
                           description="Wejście na wskazany kanał utworzy własny pokój i panel w czacie kanału głosowego.",
                           colour=SUCCESS if changed else ACCENT)
     embed.add_field(name="Stan", value="🟢 Włączone" if enabled else "⚪ Wyłączone")

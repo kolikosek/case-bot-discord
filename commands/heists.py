@@ -7,7 +7,7 @@ import time
 import discord
 from discord.ext import commands
 
-from utils.common import UserError, defer, log_error, require_module
+from utils.common import UserError, defer, log_error, reply, require_module
 from utils.style import ACCENT, DANGER, SUCCESS, WARNING
 from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames
 from .game_ui import OwnedView, action_embed, coins
@@ -52,13 +52,15 @@ def cooldown_text(seconds):
 def menu_embed(overview, result=None, *, selected=None):
     selected = selected or (result["location"] if result else next(iter(LOCATIONS)))
     location = LOCATIONS[selected]
-    embed = action_embed("🕵️ Napady · tablica akcji", "Wybierz miejsce z listy. Koszt wejścia pobierze przycisk startu.", colour=ACCENT)
+    embed = action_embed("Napady", "🕵️ Napady · tablica akcji", "Wybierz miejsce z listy. Koszt wejścia pobierze przycisk startu.", colour=ACCENT)
     if result is not None:
         title, description, colour = OUTCOMES[result["status"]]
         passed = result["total_stages"] if result["status"] == "success" else result["stage"]
-        embed = action_embed(title, f"**{LOCATIONS[result['location']]['name']}** · {description}\n"
+        net = result["reward"] - result["cost"]
+        embed = action_embed("Napady", title, f"**{LOCATIONS[result['location']]['name']}** · {description}\n"
                              f"Zaliczone etapy **{passed}/{result['total_stages']}**\n"
-                             f"Koszt **{coins(result['cost'])}** · wypłata **{coins(result['reward'])}**", colour=colour)
+                             f"Koszt **{coins(result['cost'])}** · wypłata **{coins(result['reward'])}**\n"
+                             f"Wynik netto **{'+' if net >= 0 else '−'}{coins(abs(net))}**", colour=colour)
     embed.add_field(name=f"{location['emoji']} {location['name']}", value=location["description"], inline=False)
     embed.add_field(name="🎟️ Koszt wejścia", value=coins(location["cost"]))
     embed.add_field(name="💰 Wypłata za sukces", value=coins(location["payout"]))
@@ -80,7 +82,7 @@ def round_embed(result):
     location = LOCATIONS[result["location"]]
     _, colour = STAGE_STYLE[result["kind"]]
     remaining = max(0, math.ceil(result["expires_at"] - time.time()))
-    embed = action_embed(f"{location['emoji']} {location['name']} · {result['puzzle_name']}",
+    embed = action_embed("Napady", f"{location['emoji']} {location['name']} · {result['puzzle_name']}",
                          f"{stage_progress(result)}\n\n{result['prompt']}", colour=WARNING if remaining <= 10 else colour)
     embed.add_field(name="⏳ Czas przy wyświetleniu", value=f"**{remaining} s**\nKoniec <t:{math.ceil(result['expires_at'])}:R>")
     embed.add_field(name="🧩 Ruch w minigrze", value=f"{result['stage_step'] + 1}/{result['stage_steps']}")
@@ -97,15 +99,15 @@ def heist_frames(result, *, reveal=False):
         description = f"{stage_progress(result)}\n\n**{result['puzzle_name']}**"
         if result["preview"]:
             preview = "  →  ".join(result["preview"])
-            return [AnimationFrame(title="👁️ Zapamiętaj", description=f"{description}\n\n## {preview}",
+            return [AnimationFrame(section="Napady", title="👁️ Zapamiętaj", description=f"{description}\n\n## {preview}",
                                    colour=colour, duration=1.9)]
-        return [AnimationFrame(title=title, description=description, colour=colour)]
+        return [AnimationFrame(section="Napady", title=title, description=description, colour=colour)]
     status = result["status"]
     if status == "success":
-        return [AnimationFrame(title="🔓 Zabezpieczenie odblokowane", description="Ostatni krok zaliczony.", colour=SUCCESS),
-                AnimationFrame(title="💰 Nagroda znaleziona", description="Wracasz do portfela.", colour=SUCCESS)]
+        return [AnimationFrame(section="Napady", title="🔓 Zabezpieczenie odblokowane", description="Ostatni krok zaliczony.", colour=SUCCESS),
+                AnimationFrame(section="Napady", title="💰 Nagroda znaleziona", description="Wracasz do portfela.", colour=SUCCESS)]
     if status == "failed":
-        return [AnimationFrame(title="🚨 Alarm", description="Na planszy zapala się czerwone światło.", colour=DANGER)]
+        return [AnimationFrame(section="Napady", title="🚨 Alarm", description="Na planszy zapala się czerwone światło.", colour=DANGER)]
     return []
 
 
@@ -141,6 +143,19 @@ class HeistMenu(OwnedView):
     @discord.ui.button(label="Odśwież napady", emoji="🔄", style=discord.ButtonStyle.secondary, row=1)
     async def refresh(self, interaction, button):
         await self.cog.show(interaction, edit=True, selected=self.selected)
+
+    @discord.ui.button(label="Ostatnie napady", emoji="🧾", style=discord.ButtonStyle.secondary, row=1)
+    async def history(self, interaction, button):
+        self.cog.require_open(interaction)
+        rows = self.cog.store.history(self.guild_id, self.owner_id)
+        lines = []
+        for attempt in rows:
+            place = LOCATIONS[attempt["location"]]
+            outcome = OUTCOMES[attempt["status"]][0]
+            net = (attempt["payout"] if attempt["status"] == "success" else 0) - attempt["cost"]
+            lines.append(f"**#{attempt['id']} · {place['emoji']} {place['name']}**\n"
+                         f"{outcome} · **{'+' if net >= 0 else '−'}{coins(abs(net))}**")
+        await reply(interaction, embed=action_embed("Napady", "🧾 Ostatnie napady", "\n\n".join(lines) or "Ukończ lub rozpocznij pierwszą próbę.", colour=ACCENT))
 
 
 class HeistRound(OwnedView):

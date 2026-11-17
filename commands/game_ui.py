@@ -1,7 +1,7 @@
 import discord
 
 from utils.common import SafeView, UserError, require_module
-from utils.style import CASES, SUCCESS
+from utils.style import CASES, SUCCESS, card
 from .case_catalog import RARITIES, WEAR_NAMES
 
 
@@ -30,7 +30,7 @@ def item_line(item, show_id=True):
 
 def item_embed(item, title=None):
     rarity = rarity_data(item["rarity"])
-    embed = discord.Embed(title=title or f"{rarity['emoji']} {item_name(item)}", colour=rarity["color"])
+    embed = card("Plecak", title=title or f"{rarity['emoji']} {item_name(item)}", colour=rarity["color"])
     embed.description = f"**{safe(item_name(item), 150)}**\n{rarity['emoji']} {rarity['name']}"
     embed.add_field(name="🪙 Wartość sprzedaży", value=coins(item["value"]))
     wear = item.get("wear", "—")
@@ -43,8 +43,8 @@ def item_embed(item, title=None):
     return embed
 
 
-def action_embed(title, text, colour=SUCCESS):
-    return discord.Embed(title=title, description=text, colour=colour)
+def action_embed(section, title, text, colour=SUCCESS):
+    return card(section, title=title, description=text, colour=colour)
 
 
 class OwnedView(SafeView):

@@ -7,7 +7,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import UserError, admin, defer, reply, require_module
-from utils.style import ECONOMY
+from utils.style import ECONOMY, card
 from .game_ui import OwnedView, action_embed, coins, safe
 from .loan_store import LoanStore
 from .loans import LoanView, loan_embed
@@ -27,6 +27,43 @@ LEDGER_LABELS = {
 }
 
 
+def next_reward(account, key, interval, now):
+    previous = account.get(key)
+    return int(previous + interval) if previous is not None and now < previous + interval else None
+
+
+def history_embed(rows, direction):
+    lines = []
+    for row in rows:
+        delta = row.get("delta", row.get("amount", 0))
+        if direction == "income" and delta <= 0 or direction == "expenses" and delta >= 0:
+            continue
+        label = LEDGER_LABELS.get(row["kind"], safe(row["kind"], 50))
+        sign = "+" if delta > 0 else "−"
+        lines.append(f"{label} · **{sign}{coins(abs(delta))}** · <t:{int(row['created_at'])}:R>\n"
+                     f"Saldo po operacji: {coins(row['balance_after'])}")
+    embed = action_embed("Ekonomia", "🧾 Historia portfela", "\n\n".join(lines) or "Brak operacji pasujących do filtra.", colour=ECONOMY)
+    embed.set_footer(text="Filtr obejmuje 25 ostatnich operacji portfela")
+    return embed
+
+
+class WalletHistory(OwnedView):
+    def __init__(self, guild_id, user_id, rows):
+        super().__init__(user_id, module="economy", guild_id=guild_id)
+        self.rows = rows
+
+    @discord.ui.select(placeholder="Pokaż operacje", options=[
+        discord.SelectOption(label="Wszystkie", value="all", default=True),
+        discord.SelectOption(label="Wpływy", value="income", emoji="📥"),
+        discord.SelectOption(label="Wydatki", value="expenses", emoji="📤"),
+    ])
+    async def filter(self, interaction, select):
+        direction = select.values[0]
+        for option in select.options:
+            option.default = option.value == direction
+        await interaction.response.edit_message(embed=history_embed(self.rows, direction), view=self)
+
+
 class Economy(commands.Cog):
 
     def __init__(self, bot):
@@ -39,7 +76,8 @@ class Economy(commands.Cog):
         await defer(interaction)
 
     async def respond(self, interaction, *args, **kwargs):
-        kwargs.setdefault("view", WalletView(self, interaction.guild_id, interaction.user.id, admin(interaction)))
+        if "view" not in kwargs:
+            kwargs["view"] = WalletView(self, interaction.guild_id, interaction.user.id, admin(interaction))
         return await reply(interaction, *args, **kwargs)
 
     @app_commands.command(name="ekonomia", description="Otwórz portfel, odbierz nagrody i zarządzaj monetami")
@@ -51,38 +89,41 @@ class Economy(commands.Cog):
             raise UserError("Konta botów nie uczestniczą w ekonomii.")
         account = self.store.account(interaction.guild_id, target.id)
         stats = self.store.stats(interaction.guild_id, target.id)
-        embed = discord.Embed(title="🪙 Portfel gracza", description=f"<@{target.id}>\n**{coins(account['balance'])}**", colour=ECONOMY)
+        embed = card("Ekonomia", title="🪙 Portfel" if target.id == interaction.user.id else "👤 Portfel gracza",
+                              description=f"<@{target.id}>\nSaldo · **{coins(account['balance'])}**", colour=ECONOMY)
         embed.add_field(name="🛍️ Dostępne w sklepie", value=f"**{coins(account['shop_eligible'])}**")
         embed.add_field(name="🎒 Ekwipunek", value=f"{stats.get('inventory_count', 0)} skinów\n{coins(stats.get('inventory_value', 0))}")
         now = time.time()
-        daily_at = account.get("daily_at")
-        work_at = account.get("work_at")
-        daily_ready = "✅ Do odebrania" if daily_at is None or now >= daily_at + 86400 else f"<t:{int(daily_at + 86400)}:R>"
-        work_ready = "✅ Dostępna" if work_at is None or now >= work_at + 3600 else f"<t:{int(work_at + 3600)}:R>"
+        daily_at = next_reward(account, "daily_at", 86400, now)
+        work_at = next_reward(account, "work_at", 3600, now)
+        daily_ready = f"<t:{daily_at}:R>" if daily_at is not None else "✅ Do odebrania"
+        work_ready = f"<t:{work_at}:R>" if work_at is not None else "✅ Dostępna"
         embed.add_field(name="📅 Nagroda dzienna", value=f"Seria · **{account.get('daily_streak', 0)}**\n{daily_ready}")
         embed.add_field(name="🛠️ Praca", value=work_ready)
         held = self.store.battle_held_balance(interaction.guild_id, target.id)
         if held:
             embed.add_field(name="⚔️ Wpisowe w lobby", value=f"{coins(held)}\nWróci po opuszczeniu lub anulowaniu bitwy.")
         embed.set_footer(text="Monety i skiny obowiązują tylko na tym serwerze • start 1 000 monet")
-        await self.respond(interaction, embed=embed)
+        view = WalletView(self, interaction.guild_id, interaction.user.id, admin(interaction),
+                          cooldowns=(daily_at, work_at) if target.id == interaction.user.id else None)
+        await self.respond(interaction, embed=embed, view=view)
 
     async def show_loans(self, interaction):
         await self.begin(interaction)
         status = self.loans.status(interaction.guild_id, interaction.user.id)
-        await reply(interaction, embed=loan_embed(status), view=LoanView(self, interaction.guild_id, interaction.user.id))
+        await reply(interaction, embed=loan_embed(status), view=LoanView(self, interaction.guild_id, interaction.user.id, status=status))
 
     async def daily(self, interaction: discord.Interaction):
         await self.begin(interaction)
         result = self.store.daily(interaction.guild_id, interaction.user.id, str(interaction.id))
-        embed = action_embed("📅 Nagroda dzienna odebrana", f"Do portfela trafiło **{coins(result['amount'])}**.\n"
+        embed = action_embed("Ekonomia", "📅 Nagroda dzienna odebrana", f"Do portfela trafiło **{coins(result['amount'])}**.\n"
                              f"🔥 Seria · **{result.get('streak', 1)} dni**\n🪙 Saldo · **{coins(result['balance'])}**")
         await self.respond(interaction, embed=embed)
 
     async def work(self, interaction: discord.Interaction):
         await self.begin(interaction)
         result = self.store.work(interaction.guild_id, interaction.user.id, str(interaction.id))
-        await self.respond(interaction, embed=action_embed("🛠️ Zlecenie wykonane", f"Zarobek · **{coins(result['amount'])}**\n"
+        await self.respond(interaction, embed=action_embed("Ekonomia", "🛠️ Zlecenie wykonane", f"Zarobek · **{coins(result['amount'])}**\n"
                                                    f"Saldo · **{coins(result['balance'])}**\nKolejne zlecenie będzie dostępne za godzinę."))
 
     async def transfer(self, interaction: discord.Interaction, gracz: discord.Member,
@@ -91,8 +132,9 @@ class Economy(commands.Cog):
         if gracz.bot or gracz.id == interaction.user.id:
             raise UserError("Wybierz innego gracza, który nie jest botem.")
         result = self.store.transfer(interaction.guild_id, interaction.user.id, gracz.id, kwota, str(interaction.id))
-        await self.respond(interaction, embed=action_embed("📤 Przelew wysłany", f"Odbiorca · <@{gracz.id}>\n"
-                                                   f"Kwota · **{coins(kwota)}**\nTwoje saldo · **{coins(result['balance'])}**"))
+        await self.respond(interaction, embed=action_embed("Ekonomia", "📤 Przelew wysłany", f"Odbiorca · <@{gracz.id}>\n"
+                                                   f"Kwota · **{coins(kwota)}**\nTwoje saldo · **{coins(result['balance'])}**\n"
+                                                   "Odbiorca może wykorzystać przelew w grze. Zakupy w sklepie mają osobne saldo."))
 
     async def leaderboard(self, interaction: discord.Interaction):
         await self.begin(interaction)
@@ -100,19 +142,15 @@ class Economy(commands.Cog):
         badges = ("🥇", "🥈", "🥉")
         lines = [f"{badges[index] if index < 3 else f'`{index + 1}.`'} <@{row['user_id']}> · **{coins(row['balance'])}**"
                  for index, row in enumerate(rows)]
-        embed = discord.Embed(title="🏆 Ranking portfeli", description="\n".join(lines) or "Jeszcze nikt nie założył portfela. Użyj `/ekonomia`.", colour=ECONOMY)
+        embed = card("Ekonomia", title="🏆 Ranking portfeli", description="\n".join(lines) or "Jeszcze nikt nie założył portfela. Użyj `/ekonomia`.", colour=ECONOMY)
         embed.set_footer(text="Ranking salda monet • wartość niesprzedanych skinów jest widoczna w ekwipunku")
         await self.respond(interaction, embed=embed)
 
     async def history(self, interaction: discord.Interaction):
         await self.begin(interaction)
-        rows = self.store.history(interaction.guild_id, interaction.user.id)
-        lines = []
-        for row in rows:
-            delta = row.get("delta", row.get("amount", 0))
-            label = LEDGER_LABELS.get(row["kind"], safe(row["kind"], 50))
-            lines.append(f"{label} · **{'+' if delta > 0 else '−'}{coins(abs(delta))}**\n<t:{int(row['created_at'])}:R>")
-        await self.respond(interaction, embed=discord.Embed(title="🧾 Historia portfela", description="\n\n".join(lines) or "Brak operacji.", colour=ECONOMY))
+        rows = self.store.history(interaction.guild_id, interaction.user.id, limit=25)
+        await reply(interaction, embed=history_embed(rows, "all"),
+                    view=WalletHistory(interaction.guild_id, interaction.user.id, rows))
 
     async def adjust(self, interaction: discord.Interaction, gracz: discord.Member,
                      kwota: app_commands.Range[int, -1000000000, 1000000000]):
@@ -122,7 +160,7 @@ class Economy(commands.Cog):
         if gracz.bot or kwota == 0:
             raise UserError("Wybierz gracza i kwotę różną od zera.")
         result = self.store.adjust(interaction.guild_id, gracz.id, kwota, interaction.user.id, str(interaction.id))
-        await self.respond(interaction, embed=action_embed("🛡️ Korekta zapisana", f"Gracz · <@{gracz.id}>\nZmiana · **{'+' if kwota > 0 else '−'}{coins(abs(kwota))}**\n"
+        await self.respond(interaction, embed=action_embed("Ekonomia", "🛡️ Korekta zapisana", f"Gracz · <@{gracz.id}>\nZmiana · **{'+' if kwota > 0 else '−'}{coins(abs(kwota))}**\n"
                                                    f"Saldo · **{coins(result['balance'])}**\nWykonawca i kwota pozostają w historii operacji."))
 
 
@@ -207,14 +245,16 @@ class WalletMemberView(OwnedView):
 
 
 class WalletView(OwnedView):
-    def __init__(self, cog, guild_id, owner_id, administrator=False):
+    def __init__(self, cog, guild_id, owner_id, administrator=False, *, cooldowns=None):
         super().__init__(owner_id, module="economy", guild_id=guild_id)
         self.cog = cog
+        if cooldowns is not None:
+            self.daily.disabled, self.work.disabled = (value is not None for value in cooldowns)
         if not administrator:
             self.remove_item(self.correct)
 
     async def member_picker(self, interaction, mode, title):
-        await reply(interaction, embed=action_embed(title, "Wybierz gracza z listy poniżej.", colour=ECONOMY),
+        await reply(interaction, embed=action_embed("Ekonomia", title, "Wybierz gracza z listy poniżej.", colour=ECONOMY),
                     view=WalletMemberView(self.cog, interaction.guild_id, interaction.user.id, mode))
 
     @discord.ui.button(label="Nagroda dzienna", emoji="📅", style=discord.ButtonStyle.success, row=0)

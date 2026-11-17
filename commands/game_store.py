@@ -372,7 +372,7 @@ class GameStore:
         return [dict(row) for row in self.db.execute("""SELECT * FROM game_ledger
             WHERE guild_id=? AND user_id=? ORDER BY id DESC LIMIT ?""", (guild_id, user_id, limit))]
 
-    def inventory(self, guild_id, user_id, page=1, page_size=8, locked=None):
+    def inventory(self, guild_id, user_id, page=1, page_size=8, locked=None, *, order="newest"):
         _identity(guild_id, user_id)
         _integer(page, 1, 1_000_000, "Nieprawidłowa strona ekwipunku.")
         _integer(page_size, 1, 25, "Nieprawidłowy rozmiar strony.")
@@ -383,8 +383,11 @@ class GameStore:
         total = self.db.execute(f"SELECT COUNT(*) FROM game_inventory WHERE {where}", values).fetchone()[0]
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
+        ordering = {"newest": "id DESC", "highest": "value DESC, id DESC", "lowest": "value ASC, id DESC"}.get(order)
+        if ordering is None:
+            raise UserError("Wybierz jeden z dostępnych sposobów sortowania.")
         items = [dict(row) for row in self.db.execute(
-            f"SELECT * FROM game_inventory WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            f"SELECT * FROM game_inventory WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
             (*values, page_size, (page - 1) * page_size))]
         return {"items": items, "total": total, "pages": pages, "page": page}
 

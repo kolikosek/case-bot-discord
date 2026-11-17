@@ -196,6 +196,23 @@ class MusicEngineTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.enqueue(self.interaction(3), "youtube", "fresh")
         await until(lambda: len(self.voice.players) == 1)
 
+    async def test_remove_queued_track_checks_ownership_and_keeps_current_track(self):
+        await self.manager.enqueue(self.interaction(1), "youtube", "current")
+        await until(lambda: self.voice.is_playing())
+        queued = await self.manager.enqueue(self.interaction(2), "youtube", "queued")
+        stranger = self.interaction(3)
+        stranger.user.id = 11
+        stranger.permissions = SimpleNamespace(manage_guild=False)
+        with self.assertRaisesRegex(UserError, "swoje utwory"):
+            await self.manager.remove_queued(stranger, queued["entry"]["id"])
+        result = await self.manager.remove_queued(self.interaction(4), queued["entry"]["id"])
+        self.assertFalse(result["queue"])
+        self.assertEqual(result["current"]["id"], "1")
+        self.assertTrue(self.voice.is_playing())
+        self.assertFalse(self.provider.tracks[1].path.exists())
+        with self.assertRaisesRegex(UserError, "oczekujących"):
+            await self.manager.remove_queued(self.interaction(5), "1")
+
     async def test_parallel_preparations_keep_fifo_and_skip_releases_file_before_next_play(self):
         self.provider.gates["slow"] = asyncio.Event()
         first = asyncio.create_task(self.manager.enqueue(self.interaction(1), "youtube", "slow"))

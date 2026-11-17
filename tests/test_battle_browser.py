@@ -78,6 +78,15 @@ class BattleBrowserTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_waiting_battle_has_recovered_public_jump_without_duplicate_controls(self):
         battle = self.create()
+        panel = self.cog.view(battle)
+        self.addCleanup(panel.stop)
+        self.assertTrue(panel.start.disabled)
+        self.assertEqual(panel.choose_team.options[0].description, "Komplet")
+        battle = self.cog.store.join(1, 11, battle["id"], 2, "ready")
+        full = self.cog.view(battle)
+        self.addCleanup(full.stop)
+        self.assertFalse(full.start.disabled)
+        self.assertTrue(full.choose_team.disabled)
         self.cog.publish = AsyncMock(return_value=True)
         with patch("commands.battles.defer", new_callable=AsyncMock), patch("commands.battles.reply", new_callable=AsyncMock) as reply:
             await self.cog.show(self.interaction(), battle["id"])

@@ -5,7 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import SafeView, UserError, admin, defer, has_role, migrate, reply
-from utils.style import ACCENT
+from utils.style import ACCENT, MUTED, SUCCESS, card
 
 
 DEFAULT_TITLE = "🔐 Weryfikacja"
@@ -72,6 +72,33 @@ class Verification(commands.Cog):
     def settings(self, guild_id):
         return self.bot.db.execute("SELECT * FROM verification_settings WHERE guild_id = ?", (guild_id,)).fetchone()
 
+    async def show_settings(self, interaction):
+        guild = interaction.guild
+        settings = self.settings(guild.id)
+        embed = card("Weryfikacja", title="🔐 Panel weryfikacji", colour=ACCENT)
+        if settings is None:
+            embed.description = "Wybierz kanał i rolę w komendzie `/config weryfikacja`, aby opublikować panel."
+            await reply(interaction, embed=embed)
+            return
+        enabled = bool(settings["enabled"])
+        embed.colour = SUCCESS if enabled else MUTED
+        embed.add_field(name="Stan", value="🟢 Włączony" if enabled else "⚪ Wstrzymany")
+        channel = guild.get_channel(settings["channel_id"])
+        role = guild.get_role(settings["role_id"])
+        embed.add_field(name="Kanał", value=f"<#{channel.id}>" if channel else "⚠️ Kanał niedostępny")
+        embed.add_field(name="Nadawana rola", value=f"<@&{role.id}>" if role else "⚠️ Brak roli")
+        if enabled:
+            try:
+                validate_role(guild, role)
+            except UserError as error:
+                embed.add_field(name="Sprawdź konfigurację", value=str(error), inline=False)
+        view = None
+        if channel:
+            view = discord.ui.View()
+            url = f"https://discord.com/channels/{guild.id}/{channel.id}/{settings['message_id']}"
+            view.add_item(discord.ui.Button(label="Otwórz panel weryfikacji", url=url))
+        await reply(interaction, embed=embed, view=view)
+
     async def verify(self, interaction):
         guild = interaction.guild
         member = interaction.user
@@ -89,8 +116,13 @@ class Verification(commands.Cog):
             validate_role(guild, role)
             already_verified = has_role(interaction, role.id)
             if not already_verified:
-                await member.add_roles(role, reason="Weryfikacja z panelu serwera")
-        await reply(interaction, "✅ Masz już rolę weryfikacji." if already_verified else f"✅ Nadano Ci rolę <@&{role.id}>.")
+                try:
+                    await member.add_roles(role, reason="Weryfikacja z panelu serwera")
+                except discord.Forbidden as error:
+                    raise UserError("Discord odmówił nadania roli. Poproś administrację o sprawdzenie uprawnień bota.") from error
+        embed = card("Weryfikacja", title="✅ Masz już dostęp" if already_verified else "✅ Weryfikacja ukończona",
+                              description=f"Twoja rola weryfikacji: <@&{role.id}>.", colour=SUCCESS)
+        await reply(interaction, embed=embed)
 
     @app_commands.command(name="weryfikacja", description="Ustaw lub wyłącz panel weryfikacji nadający rolę")
     @app_commands.guild_only()
@@ -107,13 +139,7 @@ class Verification(commands.Cog):
             raise UserError("Panelem weryfikacji zarządza administrator serwera.")
         changed = any(value is not None for value in (kanal, rola, tytul, opis, przycisk))
         if not changed and wlaczone is None:
-            settings = self.settings(guild.id)
-            if settings is None:
-                await reply(interaction, "🔐 Użyj `/config weryfikacja`, podając kanał i rolę, aby opublikować panel.")
-            else:
-                state = "włączona" if settings["enabled"] else "wyłączona"
-                await reply(interaction, f"🔐 Weryfikacja jest {state}.\n"
-                            f"Kanał <#{settings['channel_id']}> · rola <@&{settings['role_id']}>.")
+            await self.show_settings(interaction)
             return
         if wlaczone is False and changed:
             raise UserError("Aby wyłączyć weryfikację, podaj samo `wlaczone:false`.")
@@ -152,7 +178,7 @@ class Verification(commands.Cog):
         title, description, label = values
         panel = VerificationView(self, label)
         try:
-            message = await channel.send(embed=discord.Embed(title=title, description=description, colour=ACCENT),
+            message = await channel.send(embed=card("Weryfikacja", title=title, description=description, colour=ACCENT),
                                          view=panel, allowed_mentions=discord.AllowedMentions.none())
             with self.bot.db:
                 self.bot.db.execute("""INSERT INTO verification_settings

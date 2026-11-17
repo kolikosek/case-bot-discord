@@ -11,7 +11,7 @@ from discord.ext import commands, tasks
 from commands.ticket_service import NO_MENTIONS, PRIORITIES, TicketService, is_text, log
 from commands.ticket_store import now_seconds
 from utils.common import SafeModal, SafeView, UserError, admin, defer, has_role, log_error, reply, require_module
-from utils.style import MUTED, SUCCESS, TICKET, WARNING, command_ref, command_refs
+from utils.style import MUTED, SUCCESS, TICKET, WARNING, command_ref, command_refs, card
 
 
 CONTROL_ICONS = {
@@ -66,7 +66,7 @@ class TicketForm(SafeModal):
             ticket = await self.cog.service.open(interaction.guild, reserved)
         if ticket["status"] not in {"open", "closing", "closed"}:
             raise UserError("Ten formularz został już wykorzystany. Otwórz nowy z panelu.")
-        await reply(interaction, embed=discord.Embed(
+        await reply(interaction, embed=card("Tickety",
             title=f"✅ Zgłoszenie #{ticket['number']} jest gotowe",
             description=f"Przejdź do <#{ticket['channel_id']}>, aby kontynuować rozmowę z zespołem.",
             colour=SUCCESS,
@@ -329,7 +329,7 @@ class Tickets(commands.Cog):
             "closed": ("⚪ Zamknięte", "Rozmowa została zapisana. W okresie archiwizacji możesz ponownie otworzyć zgłoszenie.", MUTED),
         }.get(ticket["status"], ("⚪ W trakcie", "Przygotowuję zgłoszenie.", MUTED))
         priority = ticket["priority"]
-        embed = discord.Embed(
+        embed = card("Tickety",
             title=f"🎫 Zgłoszenie #{ticket['number']}",
             description=f"**{state}**\n{note}",
             colour=colour,
@@ -389,7 +389,7 @@ class Tickets(commands.Cog):
             raise UserError("Usuń kanał po zamknięciu zgłoszenia i zapisaniu transkryptu.")
         archive_status = ("Okres retencji transkryptu już minął." if archive["purged_at"]
                           else "Transkrypt pozostanie w logach do końca retencji.")
-        embed = discord.Embed(
+        embed = card("Tickety",
             title=f"⚠️ Usuń kanał zgłoszenia #{ticket['number']}?",
             description=f"Kanał i jego wiadomości zostaną trwale usunięte. {archive_status}",
             colour=WARNING,
@@ -432,7 +432,7 @@ class Tickets(commands.Cog):
         if not (tytul.strip() and opis.strip()):
             raise UserError("Uzupełnij tytuł i opis panelu.")
         await defer(interaction)
-        embed = discord.Embed(title=f"🎫 {tytul.strip()}", description=opis.strip(), colour=TICKET)
+        embed = card("Tickety", title=f"🎫 {tytul.strip()}", description=opis.strip(), colour=TICKET)
         embed.add_field(
             name="🔐 Prywatna rozmowa",
             value="Po wysłaniu formularza otworzy się kanał dla Ciebie i zespołu. Po zamknięciu rozmowa trafi do logów zespołu.",
@@ -467,7 +467,7 @@ class Tickets(commands.Cog):
     async def categories(self, interaction: discord.Interaction):
         rows = self.service.store.categories(interaction.guild_id)
         content = "\n".join(f"**{discord.utils.escape_markdown(item['label'])}** · `{item['cat_key']}`" for item in rows)
-        await reply(interaction, embed=discord.Embed(
+        await reply(interaction, embed=card("Tickety",
             title="📁 Kategorie zgłoszeń",
             description=content or "Zespół nie dodał jeszcze kategorii.",
             colour=TICKET,
@@ -485,7 +485,7 @@ class Tickets(commands.Cog):
         changes = {key: value for key, value in changes.items() if value is not None}
         store = self.service.store
         values = store.save_preferences(interaction.guild_id, changes) if changes else store.preferences(interaction.guild_id)
-        embed = discord.Embed(title="✅ Zapisano ustawienia zgłoszeń" if changes else "⚙️ Ustawienia zgłoszeń",
+        embed = card("Tickety", title="✅ Zapisano ustawienia zgłoszeń" if changes else "⚙️ Ustawienia zgłoszeń",
                               colour=SUCCESS if changes else TICKET)
         warn, close = values["warn_hours"], values["auto_close_hours"]
         embed.add_field(name="🔔 Przypomnienie", value=f"Po **{warn} godz.** bezczynności" if warn else "Wyłączone")
@@ -502,7 +502,7 @@ class Tickets(commands.Cog):
         stats = self.service.store.stats(interaction.guild_id)
         seconds = stats["average_seconds"]
         average = "brak danych" if seconds is None else f"{round(seconds / 60)} min"
-        embed = discord.Embed(title="📊 Statystyki zgłoszeń", colour=TICKET)
+        embed = card("Tickety", title="📊 Statystyki zgłoszeń", colour=TICKET)
         embed.add_field(name="🟢 Otwarte", value=str(stats["open"]))
         embed.add_field(name="⚪ Zamknięte", value=str(stats["closed"]))
         embed.add_field(name="⏱️ Średni czas pierwszej odpowiedzi", value=average, inline=False)

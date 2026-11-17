@@ -4,7 +4,7 @@ from datetime import datetime
 import discord
 from discord.ext import commands
 
-from utils.style import ACCENT, DANGER, MUTED, SUCCESS, WARNING
+from utils.style import ACCENT, DANGER, MUTED, SUCCESS, WARNING, card
 
 
 ACTION_TITLES = {
@@ -229,7 +229,7 @@ def moderation_embed(entry):
         else:
             title, colour, emoji = "Nałożono przerwę", WARNING, "⏱️"
 
-    embed = discord.Embed(title=f"{emoji} {title}", colour=colour, timestamp=entry.created_at)
+    embed = card("Logi serwera", title=f"{emoji} {title}", colour=colour, timestamp=entry.created_at)
     embed.set_footer(text=f"Audyt Discorda · wpis {entry.id}")
     actor = identify(entry.user, object_id=entry.user_id, kind="user")
     if name in AUTOMATIC_ACTIONS:
@@ -274,7 +274,7 @@ def moderation_embed(entry):
 
 
 def member_embed(title, member, *, colour, timestamp=None):
-    embed = discord.Embed(title=title, colour=colour, timestamp=timestamp or discord.utils.utcnow())
+    embed = card("Logi serwera", title=title, colour=colour, timestamp=timestamp or discord.utils.utcnow())
     embed.add_field(name="Użytkownik", value=identify(member, kind="user"))
     embed.set_footer(text="Członkowie serwera")
     return embed

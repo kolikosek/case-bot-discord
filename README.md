@@ -44,7 +44,11 @@ Bot ma **43 końcowe komendy slash**, zebrane pod **13 głównymi wpisami**: `/c
 
 Panel plecaka ma strony, filtry wszystkich/zablokowanych/odblokowanych skinów, wybór skina oraz przyciski sprzedaży, blokady i warsztatu. **Sprzedaj wszystko** obejmuje odblokowane przedmioty ze wszystkich stron, niezależnie od bieżącego filtra. Najpierw pokazuje liczbę i sumę oraz wymaga potwierdzenia. Katalog 40 skrzynek pokazuje od razu dwa rozwijane menu po 20 pozycji, posortowanych ceną i pozwala otwierać 1/3/5 sztuk. Po otwarciu można sprzedać tylko te dropy, zablokować najlepszy lub otworzyć ponownie. Prywatne panele należą do osoby, która je otworzyła. Panel bitwy jest publiczny.
 
-/help otwiera prywatny przewodnik: wybierz moduł, a następnie konkretną komendę. Panel pokazuje opis, sposób użycia i parametry. Zastępuje wcześniejsze /pomoc, więc liczba głównych komend nie rośnie.
+`/help` otwiera prywatny przewodnik. Wybierz moduł i komendę lub kliknij **Szukaj komendy**, żeby przefiltrować wyniki po nazwie albo opisie. Menu uwzględnia uprawnienia i włączone moduły serwera.
+
+Katalog skrzynek podaje koszt całej serii i szansę na drop wart co najmniej tyle, ile kosztuje otwarcie. Plecak można sortować według ceny, a lobby pokazuje wolne miejsca w drużynach. Kasyno umożliwia ponowienie zakładu po potwierdzeniu stawki, a w historii napadów widać koszt i wynik netto.
+
+Portfel ma filtry historii, a pożyczki pokazują pełną kwotę do spłaty przed potwierdzeniem. Warsztat pozwala wybrać skiny i mnożnik w menu. W `/music kolejka` można usunąć własny oczekujący utwór. Użytkownicy z uprawnieniem **Zarządzanie serwerem** mogą usunąć dowolny oczekujący utwór.
 
 ## Weryfikacja członków
 

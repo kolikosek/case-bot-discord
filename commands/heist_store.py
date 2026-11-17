@@ -101,6 +101,13 @@ class HeistStore:
                 cooldowns[location] = until
             return {"active": self._public(row, balance) if row else None, "cooldowns": cooldowns, "balance": balance}
 
+    def history(self, guild_id, user_id):
+        with self.core.transaction():
+            self._expire(guild_id, user_id, self.core._now(None))
+            return [dict(row) for row in self.db.execute("""SELECT id,location,status,cost,payout
+                FROM heist_rounds WHERE guild_id=? AND user_id=? AND status<>'active'
+                ORDER BY id DESC LIMIT 8""", (guild_id, user_id))]
+
     def start(self, guild_id, user_id, location, request_id, *, now=None):
         if not isinstance(location, str) or location not in LOCATIONS:
             raise UserError("Wybierz miejsce napadu z panelu.")

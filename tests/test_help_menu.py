@@ -73,3 +73,16 @@ class HelpMenuTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(UserError):
             await view.interaction_check(interaction)
         interaction.response.edit_message.assert_awaited()
+
+    async def test_search_filters_visible_commands_and_can_be_cleared(self):
+        bot, interaction = fixture()
+        view = HelpView(bot, interaction)
+        self.addCleanup(view.stop)
+        await view.apply_search(interaction, "MUZYKA /link")
+        self.assertEqual(list(view.commands), ["music"])
+        self.assertEqual([command.name for command in view.commands["music"]], ["link"])
+        await view.apply_search(interaction, "/config show")
+        self.assertFalse(view.commands)
+        self.assertIn("Brak wyników", view.embed().description)
+        await view.apply_search(interaction, "")
+        self.assertIn("giveaway", view.commands)

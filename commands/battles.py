@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.common import SafeView, UserError, admin, defer, log_error, reply, require_module
-from utils.style import ACCENT, SUCCESS, WARNING, MUTED
+from utils.style import ACCENT, SUCCESS, WARNING, MUTED, card
 from .battle_store import BattleStore, FORMATS, MODES, MODE_RULES, RUSH_MODES, JACKPOT_MODES, parse_cases
 from .case_catalog import CASES, get_case
 from .game_animation import animate_frames
@@ -47,7 +47,7 @@ def battle_embed(battle, page=0):
     if page and result:
         round_result = result["rounds"][min(page, len(result["rounds"])) - 1]
         case = get_case(round_result["case_id"])
-        embed = discord.Embed(title=f"🎲 Bitwa #{battle['id']} · Runda {round_result['number']}/{len(battle['case_ids'])}",
+        embed = card("Bitwy", title=f"🎲 Bitwa #{battle['id']} · Runda {round_result['number']}/{len(battle['case_ids'])}",
                               description=f"{case['emoji']} **{case['name']}** · {MODES[battle['mode']]}", colour=ACCENT)
         for entry in round_result["drops"]:
             item = entry["item"]
@@ -65,7 +65,7 @@ def battle_embed(battle, page=0):
         embed.set_footer(text=f"Strona {page + 1}/{len(result['rounds']) + 1} · Wyniki są zapisane w bazie · battle:{battle['id']}")
         return embed
     colour = SUCCESS if battle["status"] == "finished" else (ACCENT if battle["status"] == "waiting" else MUTED)
-    embed = discord.Embed(title=f"⚔️ Bitwa #{battle['id']} · {battle['format']}",
+    embed = card("Bitwy", title=f"⚔️ Bitwa #{battle['id']} · {battle['format']}",
                           description=f"**{STATES[battle['status']]}**\n{MODES[battle['mode']]} · {MODE_RULES[battle['mode']]}", colour=colour)
     embed.add_field(name="📦 Rundy", value=case_line(battle["case_ids"]), inline=False)
     embed.add_field(name="🪙 Wpisowe na osobę", value=money(battle["cost"]))
@@ -73,6 +73,11 @@ def battle_embed(battle, page=0):
     if battle.get("bot_count", 0):
         embed.add_field(name="🤖 Wirtualni gracze", value=f"{battle['bot_count']} botów · bez wpisowego")
     if battle["status"] == "waiting":
+        vacant = battle["capacity"] - len(battle["players"])
+        embed.add_field(name="🚦 Gotowość lobby", value=(
+            f"Wolne miejsca: **{vacant}**. Dołącz do wybranej drużyny albo uzupełnij skład botami jako organizator."
+            if vacant else "✅ Komplet. Organizator może rozpocząć bitwę."
+        ), inline=False)
         embed.add_field(name="⏳ Koniec zapisów", value=f"<t:{battle['expires_at']}:R>")
     for team in range(1, battle["team_count"] + 1):
         players = [player for player in battle["players"] if player["team"] == team]
@@ -208,11 +213,21 @@ class BattleResultView(SafeView):
 
 
 class BattlePanel(SafeView):
-    def __init__(self, cog, teams=4, finished=False):
+    def __init__(self, cog, teams=4, finished=False, *, battle=None):
         super().__init__(timeout=None)
         self.cog = cog
         self.choose_team.options = [discord.SelectOption(label=f"Drużyna {team}", value=str(team), emoji="👥") for team in range(1, teams + 1)]
         self.bot_team.options = [discord.SelectOption(label=f"Dodaj bota · Drużyna {team}", value=str(team), emoji="🤖") for team in range(1, teams + 1)]
+        if battle is not None and not finished:
+            occupancy = Counter(player["team"] for player in battle["players"])
+            for select in (self.choose_team, self.bot_team):
+                for option in select.options:
+                    available = battle["team_size"] - occupancy[int(option.value)]
+                    option.description = f"Wolne miejsca: {available}" if available else "Komplet"
+                select.disabled = len(battle["players"]) == battle["capacity"]
+            self.start.disabled = len(battle["players"]) < battle["capacity"]
+            self.fill_bots.disabled = self.choose_team.disabled
+            self.remove_bots.disabled = not battle.get("bot_count")
         if finished:
             for item in tuple(self.children):
                 if item is not self.result:
@@ -300,7 +315,7 @@ class Battles(commands.Cog):
     def view(self, battle):
         if battle["status"] not in {"waiting", "finished"}:
             return None
-        return BattlePanel(self, battle["team_count"], finished=battle["status"] == "finished")
+        return BattlePanel(self, battle["team_count"], finished=battle["status"] == "finished", battle=battle)
 
     def animating(self, battle_id):
         task = self.animations.get(battle_id)
@@ -531,7 +546,7 @@ class Battles(commands.Cog):
         lines = [f"**#{battle['id']} · {battle['format']} · {MODES[battle['mode']]}**\n"
                  f"{len(battle['players'])}/{battle['capacity']} graczy · {len(battle['case_ids'])} rund · {money(battle['cost'])} · <t:{battle['expires_at']}:R>"
                  for battle in battles]
-        embed = discord.Embed(title="⚔️ Otwarte bitwy", description="\n\n".join(lines) or "Nie ma jeszcze lobby. Utwórz je przez `/skrzynki bitwy stworz`.", colour=ACCENT)
+        embed = card("Bitwy", title="⚔️ Otwarte bitwy", description="\n\n".join(lines) or "Nie ma jeszcze lobby. Utwórz je przez `/skrzynki bitwy stworz`.", colour=ACCENT)
         view = BattleBrowserView(self, interaction.guild_id, interaction.user.id, battles) if battles else None
         await reply(interaction, embed=embed, view=view)
 
@@ -544,7 +559,7 @@ class Battles(commands.Cog):
                     f" · Drużyna {battle['result']['winning_team']} · Pula {money(battle['result']['pool_value'])}" if battle["result"] else " · Wpisowe zwrócone")
                  for battle in battles]
         view = BattleBrowserView(self, interaction.guild_id, interaction.user.id, battles) if battles else None
-        await reply(interaction, embed=discord.Embed(title="📜 Twoje bitwy", description="\n\n".join(lines) or "Tutaj pojawią się Twoje zakończone bitwy.", colour=ACCENT), view=view)
+        await reply(interaction, embed=card("Bitwy", title="📜 Twoje bitwy", description="\n\n".join(lines) or "Tutaj pojawią się Twoje zakończone bitwy.", colour=ACCENT), view=view)
 
 
 async def setup(bot):

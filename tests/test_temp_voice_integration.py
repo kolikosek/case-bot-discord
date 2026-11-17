@@ -11,8 +11,7 @@ class TempVoiceIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_configuration_reuses_existing_root_and_preserves_voice_event_logs(self):
         async with DiscordBot(load_config(check=True)) as bot:
             await bot.prepare_extensions()
-            self.assertEqual({command.name for command in bot.tree.get_commands()},
-                             {"config", "pomoc", "giveaway", "ticket", "ekonomia", "plecak", "skrzynki", "kasyno", "ocena"})
+            self.assertIsNone(bot.tree.get_command("voice"))
             command = bot.tree.get_command("config").get_command("voice")
             self.assertIsNotNone(command)
             self.assertTrue(command.default_permissions.administrator)

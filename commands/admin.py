@@ -3,7 +3,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import UserError, admin, defer, reply
-from utils.style import ACCENT, SUCCESS, command_ref
+from utils.style import ACCENT, SUCCESS, command_ref, card
 from .help_menu import HelpView
 
 
@@ -14,9 +14,9 @@ def settings_embed(bot, settings, message_content, *, changed=False):
     def role(key, fallback):
         return f"<@&{settings[key]}>" if settings[key] else fallback
 
-    embed = discord.Embed(
+    embed = card("Administracja",
         title="✅ Zapisano ustawienia" if changed else "⚙️ Ustawienia serwera",
-        description="Sprawdź aktywne moduły i osoby, które mogą nimi zarządzać.",
+        description="Ustawienia dotyczą tego serwera. Moduły włączysz przez `/config setup`.",
         colour=SUCCESS if changed else ACCENT,
     )
     embed.add_field(name="🎁 Giveawaye", value=(
@@ -104,6 +104,17 @@ class Administration(commands.Cog):
             settings = discipline.store.settings(interaction.guild_id)
             state = "🟢 Włączone" if settings["enabled"] else "⚪ Wymagają konfiguracji"
             embed.add_field(name="📣 Odczyty i rangi", value=f"{state} · {command_ref(self.bot, 'config', 'odczyt')}", inline=False)
+        verification = self.bot.get_cog("Verification")
+        if verification:
+            config = verification.settings(interaction.guild_id)
+            if config is None:
+                state = "⚪ Wymaga konfiguracji"
+            elif config["enabled"]:
+                state = f"🟢 Włączona · <#{config['channel_id']}> · <@&{config['role_id']}>"
+            else:
+                state = "⚪ Wyłączona"
+            embed.add_field(name="🔐 Weryfikacja", value=f"{state} · {command_ref(self.bot, 'config', 'weryfikacja')}", inline=False)
+        embed.set_footer(text="W /help znajdziesz opis i pola każdej komendy")
         await reply(interaction, embed=embed)
 
     @config.command(name="logs", description="Ustaw prywatny kanał logów aktywności i moderacji.")

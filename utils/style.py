@@ -12,6 +12,38 @@ ECONOMY = 0xF5B942
 CASES = 0xA970FF
 TICKET = 0x4EA3FF
 
+SECTIONS = {
+    "Administracja": ACCENT,
+    "Pomoc": ACCENT,
+    "Ekonomia": ECONOMY,
+    "Pożyczki": 0x3D9F8F,
+    "Sklep": 0x3D9F8F,
+    "Skrzynki": CASES,
+    "Plecak": CASES,
+    "Bitwy": 0xA970FF,
+    "Warsztat": 0x9670DF,
+    "Kasyno": 0xA970FF,
+    "Napady": 0xDC8845,
+    "Muzyka": 0x5988EF,
+    "Giveawaye": GIVEAWAY,
+    "Tickety": TICKET,
+    "Kanały głosowe": 0x3BA5BD,
+    "Weryfikacja": 0x3BA5BD,
+    "Ogłoszenia": 0x5979DB,
+    "Oceny": 0x5979DB,
+    "Logi serwera": MUTED,
+}
+
+
+def label_card(embed: discord.Embed, section: str) -> discord.Embed:
+    embed.set_author(name=f"CASE BOT  •  {section}")
+    return embed
+
+
+def card(section: str, *, colour: int | discord.Colour | None = None, **kwargs) -> discord.Embed:
+    accent = SECTIONS[section] if colour in (None, ACCENT) else colour
+    return label_card(discord.Embed(colour=accent, **kwargs), section)
+
 
 def command_ref(bot, root: str, leaf: str | None = None) -> str:
     if leaf is None:

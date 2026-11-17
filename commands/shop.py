@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.common import SafeModal, UserError, admin, defer, log_error, reply, require_module
-from utils.style import ECONOMY, WARNING
+from utils.style import ECONOMY, WARNING, card
 from .game_ui import OwnedView, action_embed, coins, safe
 from .game_store import MAX_BALANCE
 from .shop_store import ShopStore
@@ -40,18 +40,22 @@ def validate_role(guild, role, *, actor=None):
     return role
 
 
-def offer_embed(offer):
-    embed = discord.Embed(title=f"{'🏷️' if offer['kind'] == 'role' else '🎁'} {safe(offer['name'], 80)}",
+def offer_embed(offer, shop_balance=None):
+    embed = card("Sklep", title=f"{'🏷️' if offer['kind'] == 'role' else '🎁'} {safe(offer['name'], 80)}",
                           description=safe(offer["description"], 500) or "Oferta sklepu serwerowego.", colour=ECONOMY)
     embed.add_field(name="🪙 Cena", value=f"**{coins(offer['price'])}**")
     embed.add_field(name="📌 Dostępność", value="🟢 W sprzedaży" if offer["enabled"] else "⚪ Wyłączona")
+    if shop_balance is not None and offer["enabled"]:
+        remaining = shop_balance - offer["price"]
+        label = "Po zakupie do wydania" if remaining >= 0 else "Brakuje do zakupu"
+        embed.add_field(name=f"🪙 {label}", value=f"**{coins(abs(remaining))}**")
     embed.add_field(name="🎁 Otrzymasz", value=f"<@&{offer['role_id']}> · ranga nadawana automatycznie" if offer["kind"] == "role" else safe(offer["reward"], 500), inline=False)
     embed.set_footer(text=f"Oferta #{offer['id']} • zakup wymaga potwierdzenia • monety serwerowe")
     return embed
 
 
 def purchase_embed(purchase):
-    embed = action_embed(f"🧾 Zakup #{purchase['id']}", f"**{safe(purchase['name'], 80)}**\n"
+    embed = action_embed("Sklep", f"🧾 Zakup #{purchase['id']}", f"**{safe(purchase['name'], 80)}**\n"
                          f"Cena · **{coins(purchase['price'])}**\n{STATES[purchase['status']]}", colour=ECONOMY)
     embed.add_field(name="👤 Nabywca", value=f"<@{purchase['user_id']}> · `{purchase['user_id']}`", inline=False)
     if purchase["kind"] == "reward":
@@ -63,25 +67,29 @@ def purchase_embed(purchase):
 
 
 class OfferSelect(discord.ui.Select):
-    def __init__(self, rows):
+    def __init__(self, rows, shop_balance):
         super().__init__(placeholder="Wybierz ofertę sklepu", row=0, options=[discord.SelectOption(
             label=f"#{offer['id']} · {offer['name']}"[:100], value=str(offer["id"]),
-            description=f"{coins(offer['price'])} · {'ranga' if offer['kind'] == 'role' else 'nagroda'}"[:100]) for offer in rows])
+            description=f"{coins(offer['price'])} · {'ranga' if offer['kind'] == 'role' else 'nagroda'}"[:100],
+            emoji="⏸️" if not offer["enabled"] else "🔒" if offer["price"] > shop_balance else "✅") for offer in rows])
 
     async def callback(self, interaction):
         view = self.view
         check(interaction, view.guild_id, view.owner_id)
         offer = view.cog.store.offer(view.guild_id, int(self.values[0]))
-        await interaction.response.edit_message(embed=offer_embed(offer), view=OfferView(view.cog, view.guild_id, view.owner_id, offer, admin(interaction)))
+        detail = OfferView(view.cog, view.guild_id, view.owner_id, offer, admin(interaction))
+        await interaction.response.edit_message(embed=detail.embed(), view=detail)
 
 
 class ShopView(OwnedView):
-    def __init__(self, cog, guild_id, owner_id, *, page=0, administrator=False):
+    def __init__(self, cog, guild_id, owner_id, *, page=0, administrator=False, shop_balance=None):
         super().__init__(owner_id, module="economy", guild_id=guild_id)
         self.cog, self.page = cog, page
         rows, self.page, self.pages = cog.store.offers(guild_id, page=page, admin=administrator)
         if rows:
-            self.add_item(OfferSelect(rows))
+            if shop_balance is None:
+                shop_balance = cog.bot.game_store.account(guild_id, owner_id)["shop_eligible"]
+            self.add_item(OfferSelect(rows, shop_balance))
         self.previous.disabled, self.next.disabled = self.page == 0, self.page + 1 >= self.pages
         if not administrator:
             for child in (self.add_reward, self.add_role, self.claims):
@@ -99,7 +107,7 @@ class ShopView(OwnedView):
     async def history(self, interaction, button):
         rows = self.cog.store.history(self.guild_id, self.owner_id)
         text = "\n\n".join(f"**#{row['id']} · {safe(row['name'], 60)}**\n{coins(row['price'])} · {STATES[row['status']]}" for row in rows)
-        await reply(interaction, embed=action_embed("🧾 Twoje zakupy", text or "Nie masz jeszcze zakupów.", colour=ECONOMY), view=ShopView(self.cog, self.guild_id, self.owner_id, administrator=admin(interaction)))
+        await reply(interaction, embed=action_embed("Sklep", "🧾 Twoje zakupy", text or "Nie masz jeszcze zakupów.", colour=ECONOMY), view=ShopView(self.cog, self.guild_id, self.owner_id, administrator=admin(interaction)))
 
     @discord.ui.button(label="Dodaj nagrodę", emoji="🎁", style=discord.ButtonStyle.success, row=2)
     async def add_reward(self, interaction, button):
@@ -116,22 +124,35 @@ class ShopView(OwnedView):
         check(interaction, self.guild_id, self.owner_id, administrator=True)
         rows = self.cog.store.claims(self.guild_id)
         view = ClaimView(self.cog, self.guild_id, self.owner_id, rows)
-        await reply(interaction, embed=action_embed("📋 Nagrody do wydania", "Wybierz zakup, aby potwierdzić wydanie nagrody. Pokazuję 25 najstarszych." if rows else "Wszystkie nagrody zostały wydane.", colour=ECONOMY), view=view)
+        await reply(interaction, embed=action_embed("Sklep", "📋 Nagrody do wydania", "Wybierz zakup, aby potwierdzić wydanie nagrody. Pokazuję 25 najstarszych." if rows else "Wszystkie nagrody zostały wydane.", colour=ECONOMY), view=view)
 
 
 class OfferView(OwnedView):
     def __init__(self, cog, guild_id, owner_id, offer, administrator):
         super().__init__(owner_id, module="economy", guild_id=guild_id)
         self.cog, self.offer = cog, offer
-        self.buy.disabled = not offer["enabled"]
+        self.shop_balance = cog.bot.game_store.account(guild_id, owner_id)["shop_eligible"]
+        self.buy.disabled = not offer["enabled"] or self.shop_balance < offer["price"]
         self.toggle.label = "Wyłącz ofertę" if offer["enabled"] else "Włącz ofertę"
         if not administrator:
             self.remove_item(self.edit)
             self.remove_item(self.toggle)
 
+    def embed(self):
+        return offer_embed(self.offer, self.shop_balance)
+
     @discord.ui.button(label="Kup", emoji="🛒", style=discord.ButtonStyle.success, row=0)
     async def buy(self, interaction, button):
-        await reply(interaction, embed=action_embed("🛒 Potwierdź zakup", f"**{safe(self.offer['name'], 80)}** za **{coins(self.offer['price'])}**?", colour=WARNING),
+        offer = self.cog.store.offer(self.guild_id, self.offer["id"])
+        if offer["revision"] != self.offer["revision"] or not offer["enabled"]:
+            raise UserError("Oferta się zmieniła. Wróć do sklepu i wybierz ją ponownie.")
+        available = self.cog.bot.game_store.account(self.guild_id, self.owner_id)["shop_eligible"]
+        remaining = available - offer["price"]
+        if remaining < 0:
+            raise UserError(f"Na ten zakup brakuje Ci {coins(-remaining)} z salda sklepowego.")
+        text = (f"**{safe(offer['name'], 80)}**\nCena · **{coins(offer['price'])}**\n"
+                f"Po zakupie zostanie w sklepie · **{coins(remaining)}**")
+        await reply(interaction, embed=action_embed("Sklep", "🛒 Potwierdź zakup", text, colour=WARNING),
                     view=BuyConfirmation(self.cog, self.guild_id, self.owner_id, self.offer))
 
     @discord.ui.button(label="Wróć do sklepu", emoji="↩️", row=0)
@@ -150,7 +171,8 @@ class OfferView(OwnedView):
     async def toggle(self, interaction, button):
         check(interaction, self.guild_id, self.owner_id, administrator=True)
         offer = self.cog.store.toggle(self.guild_id, self.owner_id, self.offer["id"], self.offer["revision"], str(interaction.id))
-        await reply(interaction, embed=offer_embed(offer), view=OfferView(self.cog, self.guild_id, self.owner_id, offer, True))
+        detail = OfferView(self.cog, self.guild_id, self.owner_id, offer, True)
+        await reply(interaction, embed=detail.embed(), view=detail)
 
 
 class BuyConfirmation(OwnedView):
@@ -208,7 +230,8 @@ class OfferModal(SafeModal):
                                     name=self.name.value, description=self.description.value, price=int(raw),
                                     reward=self.reward.value if self.reward else "", role_id=self.role_id,
                                     offer_id=self.offer["id"] if self.offer else None, revision=self.offer["revision"] if self.offer else None)
-        await reply(interaction, embed=offer_embed(offer), view=OfferView(self.cog, self.guild_id, self.owner_id, offer, True))
+        detail = OfferView(self.cog, self.guild_id, self.owner_id, offer, True)
+        await reply(interaction, embed=detail.embed(), view=detail)
 
 
 class RoleChoice(discord.ui.RoleSelect):
@@ -293,15 +316,15 @@ class Shop(commands.Cog):
     async def show(self, interaction, *, page=0):
         require_module(interaction, "economy")
         await defer(interaction)
-        view = ShopView(self, interaction.guild_id, interaction.user.id, page=page, administrator=admin(interaction))
         account = self.bot.game_store.account(interaction.guild_id, interaction.user.id)
+        view = ShopView(self, interaction.guild_id, interaction.user.id, page=page, administrator=admin(interaction),
+                        shop_balance=account["shop_eligible"])
         text = (f"Portfel · **{coins(account['balance'])}**\n"
                 f"Dostępne w sklepie · **{coins(account['shop_eligible'])}**\n"
-                "Sklep pobiera monety z zarobionej części portfela.\n"
-                "Wybierz nagrodę lub rangę z listy. Każdy zakup wymaga potwierdzenia.\n\n")
+                "✅ W zasięgu salda · 🔒 brakuje monet sklepowych · ⏸️ oferta wyłączona\n\n")
         if admin(interaction):
             text += "Administracja: dodawaj oferty przyciskami. Edytowanie i wyłączanie znajdziesz po wybraniu oferty."
-        embed = action_embed("🛒 Sklep serwerowy", text, colour=ECONOMY)
+        embed = action_embed("Sklep", "🛒 Sklep serwerowy", text, colour=ECONOMY)
         embed.set_footer(text=f"Strona {view.page + 1}/{view.pages} • rangi automatyczne, nagrody wydaje administracja")
         await reply(interaction, embed=embed, view=view)
 

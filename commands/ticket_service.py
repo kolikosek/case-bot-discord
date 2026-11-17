@@ -8,6 +8,7 @@ from html import escape
 from urllib.parse import urlsplit
 
 import discord
+from utils.style import card
 import aiohttp
 
 from commands.ticket_store import TicketStore, now_seconds
@@ -247,7 +248,7 @@ class TicketService:
             phase = "form"
             heading = f"Formularz zgłoszenia #{ticket['number']}"
             if not await find_own_message(channel, heading, ticket["created_at"], guild.me.id):
-                embed = discord.Embed(description=f"Autor <@{ticket['author_id']}> · {category['label']}")
+                embed = card("Tickety", description=f"Autor <@{ticket['author_id']}> · {category['label']}")
                 for question, answer in json.loads(ticket["answers"]):
                     embed.add_field(name=question, value=answer, inline=False)
                 await channel.send(heading, embed=embed, allowed_mentions=NO_MENTIONS, nonce=f"tkf-{ticket['id']}")

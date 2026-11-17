@@ -93,11 +93,14 @@ class LongerBattleTests(unittest.TestCase):
                     before = copy.deepcopy(battle)
                     item_count = self.db.execute("SELECT COUNT(*) FROM game_inventory").fetchone()[0]
                     frames = self.frames(battle)
-                    self.assertEqual(len(frames), 51)
+                    jackpot = mode in {"jackpot", "under_jackpot"}
+                    self.assertEqual(len(frames), 54 if jackpot else 51)
                     self.assertLessEqual(len(frames), MAX_FRAMES)
-                    self.assertAlmostEqual(animation_duration(frames), 70.2)
+                    self.assertAlmostEqual(animation_duration(frames), 74.0 if jackpot else 70.2)
                     self.assertLess(animation_duration(frames), 90)
-                    self.assertIn("Runda 10/10", frames[-1].title)
+                    self.assertIn("Runda 10/10", frames[-4 if jackpot else -1].title)
+                    if jackpot:
+                        self.assertIn("Finałowe losowanie", frames[-1].title)
                     self.assertEqual(battle, before)
                     self.assertEqual(self.db.execute("SELECT COUNT(*) FROM game_inventory").fetchone()[0], item_count)
                     for frame in frames:

@@ -223,10 +223,16 @@ class AcknowledgementTests(unittest.IsolatedAsyncioTestCase):
             self.cog.store.create(1, 99, 20, 100 + index, 21, "✅", emoji_key("✅"), None, (10,), now=1000)
         interaction = self.interaction()
         await self.cog.show(interaction, page=3)
-        embed = interaction.edit_original_response.call_args.kwargs["embed"]
+        result = interaction.edit_original_response.call_args.kwargs
+        embed = result["embed"]
         self.assertLess(len(embed), 6000)
         self.assertEqual(len(embed.fields), 2)
         self.assertIn("3/3", embed.description)
+        self.assertTrue(result["view"].next.disabled)
+        interaction.response.edit_message = AsyncMock()
+        await result["view"].previous.callback(interaction)
+        page_two = interaction.response.edit_message.call_args.kwargs["embed"]
+        self.assertIn("2/3", page_two.description)
 
 
 if __name__ == "__main__":

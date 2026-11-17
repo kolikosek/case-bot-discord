@@ -6,7 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import SafeView, UserError, admin, defer, reply
-from utils.style import ACCENT, SUCCESS
+from utils.style import ACCENT, SUCCESS, card
 
 
 SLOTS = (
@@ -28,7 +28,7 @@ def manageable(guild, actor, role):
 
 
 def config_embed(view, *, saved=False):
-    embed = discord.Embed(title="✅ Zapisano rangi i zasady" if saved else "📣 Potwierdzanie ogłoszeń i rangi",
+    embed = card("Ogłoszenia", title="✅ Zapisano rangi i zasady" if saved else "📣 Potwierdzanie ogłoszeń i rangi",
                           description=("**3 warny → 1 minus · 3 minusy → degradacja**\n"
                                        "Plus usuwa najpierw jeden aktywny minus. Bez minusów nalicza się jako plus; **3 plusy → awans**.\n\n"
                                        "Przygotuj role postępu, wybierz drabinkę rang i zapisz ustawienia. "

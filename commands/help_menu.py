@@ -1,9 +1,11 @@
 """Private command guide built from the current slash command tree."""
+import unicodedata
+
 import discord
 from discord import app_commands
 
-from utils.common import SafeView, UserError, admin, has_role
-from utils.style import ACCENT
+from utils.common import SafeModal, SafeView, UserError, admin, has_role
+from utils.style import ACCENT, card
 
 
 LABELS = {
@@ -71,10 +73,15 @@ def available_commands(bot, interaction):
     return {key: sorted(rows, key=lambda item: item.qualified_name) for key, rows in sorted(result.items())}
 
 
+def search_words(text):
+    folded = unicodedata.normalize("NFKD", text.casefold().replace("ł", "l"))
+    return "".join(char for char in folded if not unicodedata.combining(char)).replace("/", " ").split()
+
+
 def command_embed(command):
     root = command.qualified_name.split()[0]
     emoji = LABELS.get(root, ("📖", root))[0]
-    embed = discord.Embed(title=f"{emoji} /{command.qualified_name}",
+    embed = card("Pomoc", title=f"{emoji} /{command.qualified_name}",
                           description=command.description, colour=ACCENT)
     parameters = command.parameters
     usage = "/" + command.qualified_name + "".join(
@@ -131,20 +138,35 @@ class HelpView(SafeView):
         super().__init__(timeout=300)
         self.bot, self.owner_id, self.guild_id = bot, interaction.user.id, interaction.guild_id
         self.root, self.selected, self.page = None, None, 0
+        self.query = ""
         self.refresh(interaction)
 
     def refresh(self, interaction):
         self.commands = available_commands(self.bot, interaction)
+        if self.query:
+            terms = search_words(self.query)
+            matches = {}
+            for root, commands in self.commands.items():
+                label = LABELS.get(root, ("", root))[1]
+                for command in commands:
+                    haystack = " ".join(search_words(f"{label} {command.qualified_name} {command.description}"))
+                    if all(term in haystack for term in terms):
+                        matches.setdefault(root, []).append(command)
+            self.commands = matches
         if self.root not in self.commands:
             self.root = next(iter(self.commands), None)
             self.selected, self.page = None, 0
         self.clear_items()
+        if self.root is not None:
+            pages = (len(self.commands[self.root]) + 24) // 25
+            self.page = min(self.page, pages - 1)
+            self.add_item(GuideSelect(self, categories=True))
+            self.add_item(GuideSelect(self, categories=False))
+        self.add_item(self.search)
+        if self.query:
+            self.add_item(self.clear_search)
         if self.root is None:
             return
-        pages = (len(self.commands[self.root]) + 24) // 25
-        self.page = min(self.page, pages - 1)
-        self.add_item(GuideSelect(self, categories=True))
-        self.add_item(GuideSelect(self, categories=False))
         if pages > 1:
             for step, label in ((-1, "◀️ Poprzednie"), (1, "Następne ▶️")):
                 button = discord.ui.Button(label=label, row=2, disabled=not 0 <= self.page + step < pages)
@@ -156,16 +178,37 @@ class HelpView(SafeView):
                 button.callback = paginate
                 self.add_item(button)
 
+    async def apply_search(self, interaction, query):
+        self.query = query
+        self.root, self.selected, self.page = None, None, 0
+        self.refresh(interaction)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Szukaj komendy", emoji="🔎", row=3)
+    async def search(self, interaction, button):
+        await interaction.response.send_modal(HelpSearch(self))
+
+    @discord.ui.button(label="Wyczyść wyszukiwanie", emoji="↩️", row=3)
+    async def clear_search(self, interaction, button):
+        await self.apply_search(interaction, "")
+
     def embed(self):
         command = next((row for row in self.commands.get(self.root, []) if row.qualified_name == self.selected), None)
         if command is not None:
             return command_embed(command)
         rows = self.commands.get(self.root, [])[self.page * 25:(self.page + 1) * 25]
-        embed = discord.Embed(title="🧭 Centrum pomocy", description=
+        embed = card("Pomoc", title="🧭 Centrum pomocy", description=
             "Wybierz **kategorię**, a następnie **komendę**, aby zobaczyć opis, pola i sposób użycia.", colour=ACCENT)
+        if self.query:
+            count = sum(map(len, self.commands.values()))
+            embed.description = (f"Znalezione komendy: **{count}**. Wybierz wynik z menu."
+                                 if count else "Brak wyników. Spróbuj innego hasła.")
         if rows:
             title = LABELS.get(self.root, ("📖", self.root))
-            embed.add_field(name=f"{title[0]} {title[1]}", value="\n".join(f"`/{row.qualified_name}`" for row in rows), inline=False)
+            for offset in range(0, len(rows), 9):
+                names = "\n".join(f"`/{row.qualified_name}`" for row in rows[offset:offset + 9])
+                embed.add_field(name=f"{title[0]} {title[1]}" if offset == 0 else "Kolejne komendy", value=names,
+                                inline=False)
         embed.set_footer(text=f"Strona {self.page + 1} • pokazuję funkcje dostępne dla Ciebie na tym serwerze")
         return embed
 
@@ -175,3 +218,19 @@ class HelpView(SafeView):
         if interaction.user.id != self.owner_id or interaction.guild_id != self.guild_id:
             raise UserError("Otwórz własne menu przez /help.")
         return True
+
+
+class HelpSearch(SafeModal, title="🔎 Szukaj komendy"):
+    query = discord.ui.TextInput(label="Nazwa lub fragment opisu", placeholder="np. bitwy lub sklep", max_length=60)
+
+    def __init__(self, view):
+        super().__init__(timeout=120)
+        self.guide = view
+
+    async def on_submit(self, interaction):
+        if interaction.user.id != self.guide.owner_id or interaction.guild_id != self.guide.guild_id:
+            raise UserError("Otwórz własne menu przez /help.")
+        query = self.query.value.strip()
+        if not search_words(query):
+            raise UserError("Podaj nazwę komendy lub słowo z opisu.")
+        await self.guide.apply_search(interaction, query)

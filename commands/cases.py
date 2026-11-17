@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import UserError, defer, reply, require_module
-from utils.style import CASES, WARNING
+from utils.style import CASES, WARNING, card
 from .case_catalog import CASES as CATALOG, WEARS, get_case
 from .game_animation import NETWORK_ERRORS, animate_frames
 from .game_reels import opening_frames
@@ -20,10 +20,22 @@ RESULT_EDIT_TIMEOUT = 8
 CATALOGUE_PAGE_SIZE = 20
 
 
-def case_embed(case):
-    embed = discord.Embed(title=f"{case['emoji']} {case['name']}", description=case["description"], colour=CASES)
+def case_embed(case, balance=None):
+    embed = card("Skrzynki", title=f"{case['emoji']} {case['name']}", description=case["description"], colour=CASES)
     embed.add_field(name="🪙 Cena otwarcia", value=f"**{coins(case['price'])}**")
     embed.add_field(name="📦 Kod skrzynki", value=f"`{case['id']}`")
+    if balance is not None:
+        embed.add_field(name="👛 Saldo", value=coins(balance))
+    break_even = 0
+    for drop in case["drops"]:
+        variants = ((100, 9), (120, 1)) if drop["stattrak_eligible"] else ((100, 10),)
+        for _, _, weight, _, _, wear_multiplier in WEARS:
+            for multiplier, frequency in variants:
+                value = max(1, drop["value"] * wear_multiplier * multiplier // 10_000)
+                if value >= case["price"]:
+                    break_even += drop["weight"] * weight * frequency
+    chance = f"{break_even / 10_000_000:.2f}".replace(".", ",")
+    embed.add_field(name="📈 Szansa na zwrot kosztu", value=f"**{chance}%** na skin wart co najmniej tyle, ile jedno otwarcie.", inline=False)
     rows = []
     for drop in case["drops"]:
         rarity = rarity_data(drop["rarity"])
@@ -52,14 +64,15 @@ class CaseSelect(discord.ui.Select):
     async def callback(self, interaction):
         if self.values[0] not in {option.value for option in self.options}:
             raise UserError("Wybierz skrzynkę z tego menu katalogu.")
-        self.view.case_id = self.values[0]
-        self.view.refresh_catalogue()
-        await interaction.response.edit_message(embed=case_embed(get_case(self.values[0])), view=self.view)
+        view = self.view
+        view.case_id = self.values[0]
+        view.refresh_catalogue()
+        await interaction.response.edit_message(embed=view.embed(), view=view)
 
 
 class CatalogueView(OwnedView):
-    def __init__(self, cog, owner_id, case_id):
-        super().__init__(owner_id)
+    def __init__(self, cog, owner_id, case_id, *, guild_id=None):
+        super().__init__(owner_id, guild_id=guild_id)
         self.cog = cog
         self.case_id = case_id
         self.refresh_catalogue()
@@ -70,6 +83,21 @@ class CatalogueView(OwnedView):
                 self.remove_item(child)
         for group in range((len(CATALOG) + CATALOGUE_PAGE_SIZE - 1) // CATALOGUE_PAGE_SIZE):
             self.add_item(CaseSelect(self.case_id, group))
+        price = get_case(self.case_id)["price"]
+        self.balance = (self.cog.store.account(self.guild_id, self.owner_id)["balance"]
+                        if self.guild_id is not None else None)
+        for button, count in ((self.open_one, 1), (self.open_three, 3), (self.open_five, 5)):
+            total = price * count
+            button.label = f"{count} × · {coins(total)}"
+            button.disabled = self.balance is not None and self.balance < total
+
+    def embed(self):
+        return case_embed(get_case(self.case_id), balance=self.balance)
+
+    @discord.ui.button(label="Odśwież saldo", emoji="🔄", style=discord.ButtonStyle.secondary, row=3)
+    async def refresh_balance(self, interaction, button):
+        self.refresh_catalogue()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
 
     @discord.ui.button(label="Otwórz 1", emoji="📦", style=discord.ButtonStyle.primary, row=2)
     async def open_one(self, interaction, button):
@@ -113,7 +141,7 @@ class SellConfirmation(OwnedView):
         except Exception:
             self.used = False
             raise
-        await interaction.edit_original_response(embed=action_embed("💰 Skiny sprzedane", f"Sprzedano · **{result['count']}**\n"
+        await interaction.edit_original_response(embed=action_embed("Plecak", "💰 Skiny sprzedane", f"Sprzedano · **{result['count']}**\n"
                                                   f"Otrzymujesz · **{coins(result['amount'])}**\nSaldo · **{coins(result['balance'])}**"), view=None)
         self.stop()
 
@@ -149,12 +177,15 @@ class InventoryView(OwnedView):
         self.guild_id = guild_id
         self.page = page
         self.locked = locked
+        self.order = "newest"
         self.selected = None
         self.sale = None
         self.refresh()
 
     def refresh(self):
-        self.data = self.cog.store.inventory(self.guild_id, self.owner_id, self.page, page_size=8, locked=self.locked)
+        self.data = self.cog.store.inventory(
+            self.guild_id, self.owner_id, self.page, page_size=8, locked=self.locked, order=self.order,
+        )
         self.page = self.data["page"]
         items = self.data["items"]
         for child in tuple(self.children):
@@ -173,6 +204,7 @@ class InventoryView(OwnedView):
         self.sale = self.cog.store.sale_preview(self.guild_id, self.owner_id)
         self.sell_all.disabled = not self.sale["ids"]
         self.filter_items.label = {None: "Filtr: wszystkie", False: "Filtr: do sprzedaży", True: "Filtr: zablokowane"}[self.locked]
+        self.sort_items.label = {"newest": "Najnowsze", "highest": "Najdroższe", "lowest": "Najtańsze"}[self.order]
         self.lock_item.label = "Odblokuj" if selected and selected["locked"] else "Zablokuj"
         self.lock_item.emoji = "🔓" if selected and selected["locked"] else "🔒"
 
@@ -180,7 +212,7 @@ class InventoryView(OwnedView):
         items = self.data["items"]
         empty = ("Ten filtr nie zawiera skinów. Zmień filtr, aby zobaczyć pozostałe przedmioty." if self.locked is not None
                  else "Plecak jest pusty. Sprawdź `/skrzynki lista` i otwórz pierwszą skrzynkę.")
-        embed = discord.Embed(title="🎒 Twój plecak", description="\n".join(item_line(item) for item in items) or empty, colour=CASES)
+        embed = card("Plecak", title="🎒 Twój plecak", description="\n".join(item_line(item) for item in items) or empty, colour=CASES)
         selected = next((item for item in items if item["id"] == self.selected), None)
         if selected:
             embed.add_field(name=f"🔎 Wybrany skin · #{selected['id']}", value=f"**{safe(item_name(selected), 100)}**\n"
@@ -272,6 +304,13 @@ class InventoryView(OwnedView):
         self.refresh()
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
+    @discord.ui.button(label="Najnowsze", emoji="↕️", style=discord.ButtonStyle.secondary, row=2)
+    async def sort_items(self, interaction, button):
+        self.order = {"newest": "highest", "highest": "lowest", "lowest": "newest"}[self.order]
+        self.page, self.selected = 1, None
+        self.refresh()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
 
 class OpeningView(OwnedView):
     def __init__(self, cog, owner_id, result):
@@ -292,7 +331,7 @@ class OpeningView(OwnedView):
         await defer(interaction)
         item = max(self.result["items"], key=lambda item: item["value"])
         self.cog.store.set_locked(interaction.guild_id, interaction.user.id, item["id"], True, str(interaction.id))
-        await reply(interaction, embed=action_embed("🔒 Skin zabezpieczony", f"**{safe(item_name(item))}**\nNie zostanie sprzedany przez akcję zbiorczą."))
+        await reply(interaction, embed=action_embed("Plecak", "🔒 Skin zabezpieczony", f"**{safe(item_name(item))}**\nNie zostanie sprzedany przez akcję zbiorczą."))
 
     @discord.ui.button(label="Plecak", emoji="🎒", style=discord.ButtonStyle.secondary)
     async def inventory(self, interaction, button):
@@ -331,12 +370,14 @@ class Cases(commands.Cog):
     async def catalogue(self, interaction: discord.Interaction):
         await self.begin(interaction)
         case_id = next(iter(CATALOG))
-        await reply(interaction, embed=case_embed(get_case(case_id)), view=CatalogueView(self, interaction.user.id, case_id))
+        view = CatalogueView(self, interaction.user.id, case_id, guild_id=interaction.guild_id)
+        await reply(interaction, embed=view.embed(), view=view)
 
     async def preview(self, interaction: discord.Interaction, skrzynka: str):
         await self.begin(interaction)
         case = get_case(skrzynka)
-        await reply(interaction, embed=case_embed(case), view=CatalogueView(self, interaction.user.id, case["id"]))
+        view = CatalogueView(self, interaction.user.id, case["id"], guild_id=interaction.guild_id)
+        await reply(interaction, embed=view.embed(), view=view)
 
     @cases.command(name="otworz", description="Otwórz od 1 do 10 skrzynek i odbierz skiny do ekwipunku")
     @app_commands.autocomplete(skrzynka=autocomplete_case)
@@ -380,7 +421,9 @@ class Cases(commands.Cog):
             rows = [item_line(item) for item in result["items"]]
             for offset in range(0, len(rows), 5):
                 embed.add_field(name="📦 Twoje dropy" if offset == 0 else "📦 Kolejne dropy", value="\n".join(rows[offset:offset + 5]), inline=False)
+        net = result["total_value"] - result["cost"]
         embed.add_field(name="🧾 Podsumowanie", value=f"Koszt · **{coins(result['cost'])}**\nWartość dropów · **{coins(result['total_value'])}**\n"
+                        f"Wynik po sprzedaży · **{'+' if net >= 0 else '−'}{coins(abs(net))}**\n"
                         f"Saldo · **{coins(result['balance'])}**", inline=False)
         embed.add_field(name="🔎 Zapis losowania", value=f"Seed · `{result['seed']}`\nSHA-256 · `{result['seed_hash']}`", inline=False)
         embed.set_footer(text="Skiny są już w plecaku • sprzedaż i blokada przyciskami poniżej")
@@ -429,7 +472,7 @@ class Cases(commands.Cog):
     async def sell(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
         await self.begin(interaction)
         result = self.store.sell(interaction.guild_id, interaction.user.id, numer, str(interaction.id))
-        await reply(interaction, embed=action_embed("💰 Skin sprzedany", f"Otrzymujesz · **{coins(result['amount'])}**\nSaldo · **{coins(result['balance'])}**"))
+        await reply(interaction, embed=action_embed("Plecak", "💰 Skin sprzedany", f"Otrzymujesz · **{coins(result['amount'])}**\nSaldo · **{coins(result['balance'])}**"))
 
     async def confirm_sale(self, interaction, ids=None):
         await self.begin(interaction)
@@ -438,7 +481,7 @@ class Cases(commands.Cog):
             raise UserError("Nie ma odblokowanych skinów do sprzedaży. Sprzedane i zablokowane przedmioty są pomijane.")
         heading = "💸 Sprzedaj wszystko z plecaka" if ids is None else "💰 Potwierdź sprzedaż dropów"
         scope = "Cały plecak, wszystkie strony" if ids is None else "Wybrane dropy"
-        embed = action_embed(heading, f"{scope} · **{preview['count']} odblokowanych skinów**\n"
+        embed = action_embed("Plecak", heading, f"{scope} · **{preview['count']} odblokowanych skinów**\n"
                              f"Otrzymasz · **{coins(preview['value'])}**\n\n🔒 Zablokowane skiny pozostają w ekwipunku. "
                              "Potwierdzenie obejmuje tylko przedmioty wybrane w tej chwili.", colour=WARNING)
         await reply(interaction, embed=embed, view=SellConfirmation(self, interaction.user.id, preview["ids"], guild_id=interaction.guild_id))
@@ -449,17 +492,17 @@ class Cases(commands.Cog):
     async def lock(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
         await self.begin(interaction)
         self.store.set_locked(interaction.guild_id, interaction.user.id, numer, True, str(interaction.id))
-        await reply(interaction, embed=action_embed("🔒 Skin zablokowany", f"Skin **#{numer}** jest chroniony przed sprzedażą pojedynczą i zbiorczą."))
+        await reply(interaction, embed=action_embed("Plecak", "🔒 Skin zablokowany", f"Skin **#{numer}** jest chroniony przed sprzedażą pojedynczą i zbiorczą."))
 
     async def unlock(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
         await self.begin(interaction)
         self.store.set_locked(interaction.guild_id, interaction.user.id, numer, False, str(interaction.id))
-        await reply(interaction, embed=action_embed("🔓 Skin odblokowany", f"Skin **#{numer}** można ponownie sprzedać."))
+        await reply(interaction, embed=action_embed("Plecak", "🔓 Skin odblokowany", f"Skin **#{numer}** można ponownie sprzedać."))
 
     async def stats(self, interaction: discord.Interaction):
         await self.begin(interaction)
         data = self.store.stats(interaction.guild_id, interaction.user.id)
-        embed = discord.Embed(title="📊 Twoje statystyki skrzynek", colour=CASES)
+        embed = card("Skrzynki", title="📊 Twoje statystyki skrzynek", colour=CASES)
         embed.add_field(name="📦 Otwarte skrzynki", value=str(data["opened"]))
         embed.add_field(name="🪙 Wydane na otwieranie", value=coins(data["spent_cases"]))
         embed.add_field(name="🎒 Plecak", value=f"{data['inventory_count']} skinów · {coins(data['inventory_value'])}")

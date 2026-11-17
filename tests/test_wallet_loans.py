@@ -10,7 +10,7 @@ import discord
 from commands.economy import AmountModal, Economy, WalletView
 from commands.game_store import GameStore, MAX_BALANCE
 from commands.loan_store import LoanStore, TERM_SECONDS
-from commands.loans import LoanAmountModal, LoanView, loan_embed
+from commands.loans import LoanAmountModal, LoanConfirmation, LoanView, loan_embed
 from utils.common import UserError
 from utils.config import open_database
 
@@ -112,6 +112,7 @@ class Response:
     def __init__(self):
         self.done, self.type = False, None
         self.send_modal = AsyncMock()
+        self.send_message = AsyncMock()
 
     def is_done(self):
         return self.done
@@ -172,7 +173,13 @@ class WalletTests(unittest.IsolatedAsyncioTestCase):
         modal.amount._value = "1000"
         with self.assertRaises(UserError):
             await modal.on_submit(self.interaction(user=12))
-        await modal.on_submit(self.interaction())
+        preview = self.interaction()
+        await modal.on_submit(preview)
+        self.assertIsNone(self.cog.loans.status(1, 10)["loan"])
+        confirmation = preview.response.send_message.call_args.kwargs["view"]
+        self.assertIsInstance(confirmation, LoanConfirmation)
+        self.addCleanup(confirmation.stop)
+        await confirmation.confirm.callback(self.interaction(request=101))
         self.assertEqual(self.cog.loans.status(1, 10)["loan"]["remaining"], 1100)
         view = LoanView(self.cog, 1, 10)
         self.addCleanup(view.stop)

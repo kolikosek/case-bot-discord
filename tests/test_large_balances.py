@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -12,12 +13,16 @@ class LargeBalanceTests(unittest.TestCase):
     def legacy(self, path=":memory:"):
         db = open_database(path)
         migrate(db, "game", 1, SCHEMA)
-        legacy = GameStore.__new__(GameStore)
-        legacy.db = db
-        legacy.account(1, 10)
-        items = legacy.open_cases(1, 10, "starter", 2, "before")["items"]
-        legacy.set_locked(1, 10, items[0]["id"], True, "lock-before")
-        with db:
+        # Seed valid operation snapshots, then copy only columns supported by v1.
+        with closing(open_database(":memory:")) as source, db:
+            core = GameStore(source)
+            items = core.open_cases(1, 10, "starter", 2, "before")["items"]
+            core.set_locked(1, 10, items[0]["id"], True, "lock-before")
+            for table in ("game_accounts", "game_ledger", "game_inventory", "game_operations", "game_openings"):
+                columns = ",".join(row["name"] for row in db.execute(f"PRAGMA table_info({table})"))
+                placeholders = ",".join("?" for _ in columns.split(","))
+                db.executemany(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})",
+                               source.execute(f"SELECT {columns} FROM {table}"))
             db.execute("UPDATE game_accounts SET balance=9000000000000,daily_at=123,daily_streak=4,work_at=456")
         return db, items
 

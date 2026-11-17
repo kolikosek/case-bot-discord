@@ -10,7 +10,7 @@ from discord.ext import commands
 from utils.common import SafeModal, UserError, defer, log_error, reply, require_module
 from utils.style import CASES, WARNING
 from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames
-from .game_ui import OwnedView, action_embed, coins, item_embed, item_line
+from .game_ui import OwnedView, action_embed, coins, item_embed, item_line, item_name, rarity_data
 from .workshop_store import WorkshopStore
 
 
@@ -29,16 +29,19 @@ def percentage(bps):
 
 def preview_embed(preview):
     contract = preview["mode"] == "contract"
-    embed = action_embed("📜 Podgląd kontraktu" if contract else "⚒️ Podgląd ulepszenia",
+    embed = action_embed("Warsztat", "📜 Podgląd kontraktu" if contract else "⚒️ Podgląd ulepszenia",
                          "\n".join(item_line(item) for item in preview["items"]), colour=WARNING)
     embed.add_field(name="🪙 Łączna wartość wkładu", value=coins(preview["value"]), inline=False)
     if contract:
         embed.add_field(name="🎯 Możliwe wartości nowego skina", value="\n".join(
             f"**{coins(row['value'])}** · szansa **{row['chance']}%**" for row in preview["pool"]), inline=False)
+        chance_loss = sum(row["chance"] for row in preview["pool"] if row["value"] < preview["value"])
+        embed.add_field(name="📉 Szansa utraty wartości", value=f"**{chance_loss}%**")
         warning = "Po potwierdzeniu wszystkie **5 skinów zostanie zużytych**. Otrzymasz jeden nowy skin z powyższej puli."
     else:
         embed.add_field(name="✨ Docelowy skin", value=f"Wartość · **{coins(preview['target_value'])}**\n"
-                        f"Szansa sukcesu · **{percentage(preview['chance_bps'])}**", inline=False)
+                        f"Szansa sukcesu · **{percentage(preview['chance_bps'])}**\n"
+                        f"Szansa utraty skina · **{percentage(10000 - preview['chance_bps'])}**", inline=False)
         warning = "Po potwierdzeniu **skin zostanie zużyty**. Przy sukcesie dostajesz ulepszenie; przy porażce nie otrzymasz przedmiotu."
     embed.add_field(name="⚠️ Przed potwierdzeniem", value=warning, inline=False)
     embed.set_footer(text="Tylko wskazane skiny • zablokowane przedmioty są chronione • wynik zapisuje się przed animacją")
@@ -49,8 +52,10 @@ def result_embed(result):
     if result["success"]:
         embed = item_embed(result["item"], title="✨ Kontrakt zakończony" if result["mode"] == "contract" else "🏆 Ulepszenie udane!")
     else:
-        embed = action_embed("💥 Ulepszenie nieudane", "Wskazany skin został zużyty. Tym razem nie trafił do Ciebie nowy przedmiot.", colour=WARNING)
+        embed = action_embed("Warsztat", "💥 Ulepszenie nieudane", "Wskazany skin został zużyty. Tym razem nie trafił do Ciebie nowy przedmiot.", colour=WARNING)
     embed.add_field(name="📜 Zużyte skiny", value=", ".join(f"`#{value}`" for value in result["consumed_ids"]), inline=False)
+    net = (result["item"]["value"] if result["item"] else 0) - result["value"]
+    embed.add_field(name="📊 Zmiana wartości ekwipunku", value=f"**{'+' if net > 0 else '−' if net < 0 else ''}{coins(abs(net))}**")
     embed.add_field(name="🔎 Zapis losowania", value=f"Seed · `{result['seed']}`\nLos · **{result['roll']}** "
                     + ("z zakresu 0–99" if result["mode"] == "contract" else
                        f"z zakresu 0–9999 · sukces poniżej **{result['chance_bps']}**"), inline=False)
@@ -114,7 +119,63 @@ class WorkshopConfirmation(OwnedView):
         if self.used:
             raise UserError("To potwierdzenie zostało już wykorzystane.")
         self.used = True
-        await interaction.response.edit_message(embed=action_embed("🎒 Skiny pozostają w plecaku", "Anulowano operację warsztatu."), view=None)
+        await interaction.response.edit_message(embed=action_embed("Warsztat", "🎒 Skiny pozostają w plecaku", "Anulowano operację warsztatu."), view=None)
+        self.stop()
+
+
+class WorkshopSkinPicker(OwnedView):
+    def __init__(self, cog, guild_id, owner_id, mode, items):
+        super().__init__(owner_id, guild_id=guild_id, timeout=120)
+        self.cog, self.mode = cog, mode
+        count = 5 if mode == "contract" else 1
+        self.items = {item["id"] for item in items}
+        self.select = discord.ui.Select(placeholder="Wybierz 5 skinów" if count == 5 else "Wybierz skina",
+                                        min_values=count, max_values=count, options=[
+            discord.SelectOption(label=f"#{item['id']} · {item_name(item)}"[:100], value=str(item["id"]),
+                                 description=coins(item["value"]), emoji=rarity_data(item["rarity"])["emoji"])
+            for item in items
+        ], row=0)
+        self.select.callback = self.choose
+        self.add_item(self.select)
+
+    async def choose(self, interaction):
+        guard(interaction, self.guild_id, self.owner_id)
+        self.cog.ensure_open()
+        ids = [int(value) for value in self.select.values]
+        if not set(ids) <= self.items:
+            raise UserError("Wybierz skiny z tej listy.")
+        if self.mode == "upgrade":
+            item = self.cog.store.core.item(self.guild_id, self.owner_id, ids[0])
+            if item["locked"]:
+                raise UserError("Skin jest zablokowany. Odblokuj go w plecaku.")
+            view = WorkshopMultiplierPicker(self.cog, self.guild_id, self.owner_id, item["id"])
+            embed = action_embed("Warsztat", "✨ Wybierz cel ulepszenia", f"{item_line(item)}\n\nWybierz mnożnik, aby zobaczyć szanse i wartość celu.", colour=CASES)
+        else:
+            preview = self.cog.store.preview(self.guild_id, self.owner_id, self.mode, ids)
+            view = WorkshopConfirmation(self.cog, self.guild_id, self.owner_id, preview)
+            embed = preview_embed(preview)
+        await interaction.response.edit_message(embed=embed, view=view)
+        self.stop()
+
+    @discord.ui.button(label="Wpisz numery ręcznie", emoji="⌨️", row=1)
+    async def manual(self, interaction, button):
+        await interaction.response.send_modal(WorkshopInput(self.cog, self.guild_id, self.owner_id, self.mode))
+
+
+class WorkshopMultiplierPicker(OwnedView):
+    def __init__(self, cog, guild_id, owner_id, item_id):
+        super().__init__(owner_id, guild_id=guild_id, timeout=120)
+        self.cog, self.item_id = cog, item_id
+
+    @discord.ui.select(placeholder="Mnożnik wartości", options=[
+        discord.SelectOption(label=label, value=str(multiplier))
+        for label, multiplier in (("1,5×", 150), ("2×", 200), ("3×", 300), ("5×", 500))
+    ])
+    async def choose(self, interaction, select):
+        self.cog.ensure_open()
+        preview = self.cog.store.preview(self.guild_id, self.owner_id, "upgrade", [self.item_id], int(select.values[0]))
+        await interaction.response.edit_message(embed=preview_embed(preview),
+            view=WorkshopConfirmation(self.cog, self.guild_id, self.owner_id, preview))
         self.stop()
 
 
@@ -125,15 +186,18 @@ class WorkshopView(OwnedView):
 
     @discord.ui.button(label="Kontrakt z 5 skinów", emoji="📜", style=discord.ButtonStyle.primary)
     async def contract(self, interaction, button):
-        await interaction.response.send_modal(WorkshopInput(self.cog, self.guild_id, self.owner_id, "contract"))
+        await self.cog.show(interaction, mode="contract")
 
     @discord.ui.button(label="Ulepsz skina", emoji="⚒️", style=discord.ButtonStyle.primary)
     async def upgrade(self, interaction, button):
-        await interaction.response.send_modal(WorkshopInput(self.cog, self.guild_id, self.owner_id, "upgrade"))
+        await self.cog.show(interaction, mode="upgrade")
 
     @discord.ui.button(label="Plecak", emoji="🎒", style=discord.ButtonStyle.secondary)
     async def inventory(self, interaction, button):
-        await self.cog.bot.get_cog("Cases").show_inventory(interaction)
+        cog = self.cog.bot.get_cog("Cases")
+        if cog is None:
+            raise UserError("Plecak jest chwilowo niedostępny.")
+        await cog.show_inventory(interaction)
 
 
 class Workshop(commands.Cog):
@@ -162,12 +226,19 @@ class Workshop(commands.Cog):
         require_module(interaction, "cases")
         self.ensure_open()
         if mode in {"contract", "upgrade"}:
-            return await interaction.response.send_modal(WorkshopInput(self, interaction.guild_id, interaction.user.id, mode))
+            guild_id, owner_id = interaction.guild_id, interaction.user.id
+            count = 5 if mode == "contract" else 1
+            inventory = self.store.core.inventory(guild_id, owner_id, page_size=25, locked=False)
+            if inventory["total"] < count:
+                raise UserError(f"Potrzebujesz odblokowanych skinów: {inventory['total']} z wymaganych {count}.")
+            embed = action_embed("Warsztat", "🎒 Wybierz wkład do warsztatu",
+                                 "Lista pokazuje do 25 najnowszych odblokowanych skinów. Starsze skiny wybierzesz przez wpisanie numerów.", colour=CASES)
+            return await reply(interaction, embed=embed, view=WorkshopSkinPicker(self, guild_id, owner_id, mode, inventory["items"]))
         await defer(interaction)
-        embed = action_embed("⚒️ Warsztat skinów", "**📜 Kontrakt** · oddaj 5 odblokowanych skinów za jeden losowy przedmiot. "
+        embed = action_embed("Warsztat", "⚒️ Warsztat skinów", "**📜 Kontrakt** · oddaj 5 odblokowanych skinów za jeden losowy przedmiot. "
                              "Pula i szanse pojawią się przed potwierdzeniem.\n\n**✨ Ulepszanie** · wybierz skina i cel 1,5×, 2×, 3× albo 5×. "
                              "Większy mnożnik oznacza mniejszą szansę powodzenia.\n\n"
-                             "Sprawdź numery w plecaku. Zużyte skiny znikają z ekwipunku, ale zapis operacji pozostaje w bazie.", colour=CASES)
+                             "Wybierz skiny z listy. Kolejny ekran pokaże ryzyko i przycisk potwierdzenia.", colour=CASES)
         await reply(interaction, embed=embed, view=WorkshopView(self, interaction.guild_id, interaction.user.id))
 
     async def execute(self, interaction, preview):
@@ -191,7 +262,7 @@ class Workshop(commands.Cog):
             self.busy.discard(key)
 
     async def present(self, interaction, result):
-        frames = [AnimationFrame(title="⚒️ Warsztat pracuje…", description="🟪" * (index + 1) + "⬛" * (4 - index),
+        frames = [AnimationFrame(section="Warsztat", title="⚒️ Warsztat pracuje…", description="🟪" * (index + 1) + "⬛" * (4 - index),
                                  duration=duration, colour=CASES) for index, duration in enumerate((0.8, 0.9, 1.1, 1.4, 1.8))]
         try:
             await animate_frames(interaction.edit_original_response, frames)

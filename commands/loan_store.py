@@ -33,7 +33,8 @@ class LoanStore:
                               (guild_id, user_id)).fetchone()
         loan = dict(row) if row else None
         active = loan if loan and loan["remaining"] > 0 else None
-        return {"balance": wallet["balance"], "loan": active, "next_at": loan["borrowed_at"] + COOLDOWN_SECONDS if loan else 0,
+        next_at = loan["borrowed_at"] + COOLDOWN_SECONDS if loan else 0
+        return {"balance": wallet["balance"], "loan": active, "next_at": next_at if next_at > now else 0,
                 "overdue": bool(active and now > active["due_at"]), "min": MIN_LOAN, "max": MAX_LOAN}
 
     @staticmethod
@@ -42,10 +43,15 @@ class LoanStore:
             raise UserError("Kwota musi być dodatnią liczbą całkowitą monet.")
         return value
 
-    def borrow(self, guild_id, user_id, amount, request_id, *, now=None):
-        self.amount(amount)
+    @classmethod
+    def fee(cls, amount):
+        cls.amount(amount)
         if not MIN_LOAN <= amount <= MAX_LOAN:
             raise UserError(f"Pożyczka może wynosić od {MIN_LOAN} do {MAX_LOAN} monet.")
+        return (amount + 9) // 10
+
+    def borrow(self, guild_id, user_id, amount, request_id, *, now=None):
+        fee = self.fee(amount)
         stamp = int(time.time() if now is None else now)
 
         def issue():
@@ -55,7 +61,6 @@ class LoanStore:
                 raise UserError("Masz już aktywną pożyczkę. Spłać ją przed zaciągnięciem kolejnej.")
             if previous and stamp < previous["borrowed_at"] + COOLDOWN_SECONDS:
                 raise UserError(f"Kolejna pożyczka będzie dostępna <t:{previous['borrowed_at'] + COOLDOWN_SECONDS}:R>.")
-            fee = (amount + 9) // 10
             balance = self.core.change_balance(guild_id, user_id, amount, "loan_credit", request_id)
             cursor = self.db.execute("""INSERT INTO economy_loans
                 (guild_id,user_id,principal,fee,remaining,borrowed_at,due_at) VALUES (?,?,?,?,?,?,?)""",

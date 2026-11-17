@@ -4,7 +4,7 @@ from time import monotonic
 import discord
 from discord.ext import commands
 
-from utils.style import ACCENT, DANGER, MUTED, SUCCESS, WARNING
+from utils.style import ACCENT, DANGER, MUTED, SUCCESS, WARNING, card
 
 
 VOICE_FLAGS = (
@@ -37,7 +37,7 @@ def channel_label(channel_id):
 
 
 def log_card(title, category, color):
-    embed = discord.Embed(title=title, colour=color, timestamp=discord.utils.utcnow())
+    embed = card("Logi serwera", title=title, colour=color, timestamp=discord.utils.utcnow())
     embed.set_footer(text=f"Dziennik serwera · {category}")
     return embed
 

@@ -11,19 +11,49 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
-from utils.common import UserError, admin, defer, log_error, reply
-from utils.style import ACCENT, WARNING
+from utils.common import SafeView, UserError, admin, defer, log_error, reply
+from utils.style import ACCENT, WARNING, card
 from .ack_store import AckStore, GRACE_SECONDS
 
 
 LOG = logging.getLogger("discordbot.acknowledgements")
 NETWORK_ERRORS = (discord.HTTPException, TimeoutError, OSError, aiohttp.ClientError)
 LINK = re.compile(r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/channels/([0-9]{1,20})/([0-9]{1,20})/([0-9]{1,20})/?$")
+CAMPAIGN_STATES = {"read": "🟢 Oczekiwanie na reakcje", "grace": "🟡 Przypomnienia i dodatkowy czas",
+                   "finished": "✅ Zakończone", "cancelled": "⚪ Anulowane"}
 
 
 def emoji_key(emoji):
     parsed = discord.PartialEmoji.from_str(str(emoji))
     return f"id:{parsed.id}" if parsed.id else f"unicode:{parsed.name}"
+
+
+class CampaignBrowser(SafeView):
+    def __init__(self, cog, interaction, page, pages):
+        super().__init__(timeout=180)
+        self.cog, self.page = cog, page
+        self.guild_id, self.user_id = interaction.guild_id, interaction.user.id
+        self.previous.disabled = page <= 1
+        self.next.disabled = page >= pages
+
+    async def update(self, interaction, page):
+        if interaction.guild_id != self.guild_id or interaction.user.id != self.user_id or not admin(interaction):
+            raise UserError("Otwórz własną listę potwierdzeń przez /odczyt lista.")
+        embed, view = self.cog.campaign_page(interaction, page)
+        await interaction.response.edit_message(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+
+    @discord.ui.button(label="Wstecz", emoji="◀️")
+    async def previous(self, interaction, button):
+        await self.update(interaction, self.page - 1)
+
+    @discord.ui.button(label="Odśwież", emoji="🔄")
+    async def refresh(self, interaction, button):
+        await self.update(interaction, self.page)
+
+    @discord.ui.button(label="Dalej", emoji="▶️")
+    async def next(self, interaction, button):
+        await self.update(interaction, self.page + 1)
 
 
 class Acknowledgements(commands.Cog):
@@ -134,6 +164,8 @@ class Acknowledgements(commands.Cog):
         match = LINK.fullmatch(str(message_link).strip())
         if not match or int(match[1]) != guild.id:
             raise UserError("Wklej link do wiadomości na tym serwerze: https://discord.com/channels/serwer/kanał/wiadomość.")
+        if ongoing := self.store.by_message(guild.id, int(match[3])):
+            raise UserError(f"Ta wiadomość ma już aktywne sprawdzenie **#{ongoing['id']}**. Zobacz je w `/odczyt lista`.")
         if not isinstance(emoji, str) or not emoji.strip() or len(emoji) > 128:
             raise UserError("Wybierz jedną reakcję, np. ✅.")
         emoji = emoji.strip()
@@ -167,7 +199,7 @@ class Acknowledgements(commands.Cog):
             await self.scan(message, campaign)
         except NETWORK_ERRORS as error:
             self.store.error(campaign["id"], type(error).__name__, now=self.now())
-        await reply(interaction, embed=discord.Embed(title=f"📣 Sprawdzanie odczytu #{campaign['id']}", colour=ACCENT,
+        await reply(interaction, embed=card("Ogłoszenia", title=f"📣 Sprawdzanie odczytu #{campaign['id']}", colour=ACCENT,
             description=f"[Ogłoszenie]({self.store.link(campaign)}) · reakcja **{emoji}**\n"
                         f"Odbiorcy · **{len(audience)}**\nTermin · <t:{campaign['read_deadline']}:f>\n"
                         f"Raporty · <#{report_channel.id}>\n\nPo 24 godzinach: oznaczenie osób bez reakcji i przypomnienie PV. "
@@ -180,21 +212,28 @@ class Acknowledgements(commands.Cog):
         if not admin(interaction):
             raise UserError("Listę sprawdzeń odczytu widzi administrator.")
         await defer(interaction)
+        embed, view = self.campaign_page(interaction, page)
+        await reply(interaction, embed=embed, view=view)
+
+    def campaign_page(self, interaction, page):
         rows, page, pages = self.store.recent(interaction.guild_id, page)
-        embed = discord.Embed(title="📣 Potwierdzenia odczytania", colour=ACCENT,
-                              description=f"Strona **{page}/{pages}** · aktywne na początku. Kolejne przez `/odczyt lista strona`. Anuluj przez `/odczyt anuluj numer`.")
+        embed = card("Ogłoszenia", title="📣 Potwierdzenia odczytania", colour=ACCENT,
+                              description=f"Strona **{page}/{pages}** · aktywne sprawdzenia na początku.")
         for campaign in rows:
             counts = self.store.counts(campaign["id"])
-            value = (f"[Ogłoszenie]({self.store.link(campaign)}) · **{campaign['emoji']}**\n"
-                     f"Stan · {campaign['status']} / {campaign['phase']} · termin <t:{campaign['read_deadline']}:R>\n"
-                     f"Potwierdzone {counts.get('ack', 0)} · oczekujące {counts.get('pending', 0)} · "
-                     f"przypomniane {counts.get('reminded', 0)} · konsekwencje {counts.get('punished', 0)}")
+            state_key = campaign["phase"] if campaign["status"] == "active" else campaign["status"]
+            total = sum(count for status, count in counts.items() if status != "skipped")
+            value = (f"**{CAMPAIGN_STATES.get(state_key, 'Sprawdzanie')}** · [Ogłoszenie]({self.store.link(campaign)})\n"
+                     f"✅ Potwierdzone **{counts.get('ack', 0)}/{total}** · ⏳ Oczekujące {counts.get('pending', 0)}\n"
+                     f"🔔 Przypomnienia {counts.get('reminded', 0)} · ⚠️ Konsekwencje {counts.get('punished', 0)}")
+            if state_key == "read":
+                value += f"\nTermin <t:{campaign['read_deadline']}:R> · reakcja {campaign['emoji']}"
             if campaign["last_error"]:
                 value += f"\n⚠️ {discord.utils.escape_markdown(campaign['last_error'])}"
             embed.add_field(name=f"Sprawdzenie #{campaign['id']}", value=value, inline=False)
         if not embed.fields:
             embed.description = "Brak zapisanych sprawdzeń odczytania."
-        await reply(interaction, embed=embed)
+        return embed, CampaignBrowser(self, interaction, page, pages) if rows else None
 
     def reconcile_events(self, campaign):
         # Engine counters commit before Discord role I/O. Restore the report if
@@ -248,7 +287,7 @@ class Acknowledgements(commands.Cog):
                             history = None
                     if history is not None:
                         continue
-                embed = discord.Embed(title=report["title"], description=report["body"], colour=WARNING)
+                embed = card("Ogłoszenia", title=report["title"], description=report["body"], colour=WARNING)
                 embed.set_footer(text=marker)
                 mentions = [discord.Object(id=user_id) for user_id in json.loads(report["mentions_json"])]
                 self.store.report_attempt(report["id"])

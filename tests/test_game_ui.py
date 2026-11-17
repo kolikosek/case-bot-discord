@@ -122,6 +122,12 @@ class GameUiTests(unittest.IsolatedAsyncioTestCase):
             await view.open_one.callback(interaction)
             cog.open_for.assert_awaited_with(interaction, selected, 1)
 
+        funded_view = CatalogueView(self.cog, 20, "gold", guild_id=10)
+        self.addCleanup(funded_view.stop)
+        self.assertFalse(funded_view.open_one.disabled)
+        self.assertTrue(funded_view.open_three.disabled)
+        self.assertIn(coins(CASES["gold"]["price"] * 3), funded_view.open_three.label)
+
     async def test_skin_details_show_real_wear_rarity_price_and_lock(self):
         item = self.grant()[0]
         self.store.set_locked(10, 20, item["id"], True, "lock-fixture")
@@ -158,7 +164,7 @@ class GameUiTests(unittest.IsolatedAsyncioTestCase):
         embed = interaction.edit_original_response.call_args.kwargs["embed"]
         self.assert_embed_limits(embed)
         self.assertIn(coins(self.store.account(10, 20)["balance"]), embed.description)
-        self.assertIn("1 skinów", embed.fields[0].value)
+        self.assertIn("1 skinów", next(field.value for field in embed.fields if field.name == "🎒 Ekwipunek"))
 
     async def test_bulk_confirmation_sells_only_snapshot_and_keeps_new_skin(self):
         original = self.grant(2)
@@ -222,6 +228,13 @@ class GameUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.page, 1)
         self.assertTrue(view.previous.disabled)
         self.assert_embed_limits(view.embed())
+        await view.sort_items.callback(self.interaction())
+        values = [item["value"] for item in view.data["items"]]
+        self.assertEqual(values, sorted(values, reverse=True))
+        self.assertEqual(view.sort_items.label, "Najdroższe")
+        await view.sort_items.callback(self.interaction())
+        values = [item["value"] for item in view.data["items"]]
+        self.assertEqual(values, sorted(values))
 
     async def test_sell_captures_selected_skin_before_waiting_for_discord(self):
         self.grant(2)

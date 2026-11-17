@@ -218,6 +218,20 @@ class CasinoExpansionUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(games & {item.label for item in active.children})
         self.assertLessEqual(len(view.to_components()), 5)
 
+    async def test_replay_prefills_roulette_number_without_taking_stake(self):
+        previous = self.cog.store.roulette(1, 10, 27, "number:13", "original")
+        before = self.core.account(1, 10)["balance"]
+        view = CasinoView(self.cog, 1, 10, previous_game=previous)
+        self.addCleanup(view.stop)
+        interaction = self.interaction()
+        await view.replay.callback(interaction)
+        modal = interaction.response.send_modal.call_args.args[0]
+        self.addCleanup(modal.stop)
+        self.assertEqual(modal.stake.default, "27")
+        self.assertEqual(modal.number.default, "13")
+        self.assertEqual(self.core.account(1, 10)["balance"], before)
+        self.assertEqual(len(self.cog.store.history(1, 10)), 1)
+
     async def test_four_additional_games_save_payout_and_animate_the_draw(self):
         draws = (
             ("baccarat", "tie", SimpleNamespace(sample=lambda *_: ["9♠", "9♥", "J♣", "K♦"]), 88, "K♦", "Remis"),

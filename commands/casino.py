@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.common import SafeModal, UserError, defer, log_error, reply, require_module
-from utils.style import ACCENT, SUCCESS, WARNING
+from utils.style import ACCENT, SUCCESS, WARNING, card
 from .casino_store import (CasinoStore, IDLE_SECONDS, RED, SLOT_SYMBOLS, SLOT_MULTIPLIERS,
                            PLINKO_NUMERATORS, COIN_CHOICES, DICE_CHOICES, BACCARAT_CHOICES,
                            KENO_CHOICES, RACE_CHOICES, WHEEL_NUMERATORS, score)
@@ -83,7 +83,7 @@ def game_embed(game):
     state = OUTCOMES[game["outcome"]]
     if game["game"] != "blackjack" and game["outcome"] == "lose":
         state = "🎲 Tym razem bez wygranej"
-    embed = discord.Embed(title=f"{GAME_NAMES[game['game']]} · #{game['id']}", description=f"**{state}**", colour=ACCENT if active else SUCCESS if game["payout"] > game["stake"] else WARNING)
+    embed = card("Kasyno", title=f"{GAME_NAMES[game['game']]} · #{game['id']}", description=f"**{state}**", colour=ACCENT if active else SUCCESS if game["payout"] > game["stake"] else WARNING)
     if game["game"] == "blackjack":
         embed.add_field(name=f"👤 Twoja ręka · {game.get('player_score', score(game['player']))}", value="  ".join(f"`{card}`" for card in game["player"]), inline=False)
         cards = "  ".join(f"`{card}`" for card in game["dealer"]) + ("  `🂠`" if active else "")
@@ -176,7 +176,7 @@ def game_frames(game):
             shown = min(len(game["player"]), max(1, (len(game["player"]) * (index + 1) + 6) // 7))
             content = "  ".join(f"`{card}`" for card in game["player"][:shown]) + ("  `🂠`" if shown < len(game["player"]) else "")
             title = "🃏 Rozdawanie kart"
-        frame = AnimationFrame(duration=(0.8, 0.8, 1.0, 1.1, 1.3, 1.5, 1.8)[index], title=title, description=content, colour=ACCENT)
+        frame = AnimationFrame(section="Kasyno", duration=(0.8, 0.8, 1.0, 1.1, 1.3, 1.5, 1.8)[index], title=title, description=content, colour=ACCENT)
         if game["game"] == "blackjack":
             visible = 1 if game["status"] == "active" else min(len(game["dealer"]), max(1, index // 2))
             cards = "  ".join(f"`{card}`" for card in game["dealer"][:visible])
@@ -191,16 +191,20 @@ def game_frames(game):
 
 
 class BetModal(SafeModal):
-    def __init__(self, cog, guild_id, owner_id, game, choice=None):
+    def __init__(self, cog, guild_id, owner_id, game, choice=None, *, previous_stake=100):
         super().__init__(title=GAME_NAMES[game] + " · stawka", timeout=180)
+        previous_number = None
+        if game == "roulette" and isinstance(choice, str) and choice.startswith("number:"):
+            previous_number = choice.partition(":")[2]
+            choice = "number"
         self.cog, self.guild_id, self.owner_id, self.game, self.choice = cog, guild_id, owner_id, game, choice
         self.used = False
-        self.stake = discord.ui.TextInput(label="Stawka lub „all” — całe saldo", default="100", min_length=1, max_length=19,
+        self.stake = discord.ui.TextInput(label="Stawka lub „all” — całe saldo", default=str(previous_stake), min_length=1, max_length=19,
                                          placeholder="Dowolna dodatnia kwota, all, max lub wszystko")
         self.add_item(self.stake)
         self.number = None
         if choice == "number":
-            self.number = discord.ui.TextInput(label="Twój numer od 0 do 36", min_length=1, max_length=2)
+            self.number = discord.ui.TextInput(label="Twój numer od 0 do 36", default=previous_number, min_length=1, max_length=2)
             self.add_item(self.number)
 
     async def on_submit(self, interaction):
@@ -270,9 +274,11 @@ class GameChoiceView(OwnedView):
 
 
 class CasinoView(OwnedView):
-    def __init__(self, cog, guild_id, owner_id, active_id=None):
+    def __init__(self, cog, guild_id, owner_id, active_id=None, *, previous_game=None):
         super().__init__(owner_id, guild_id=guild_id, module="economy", timeout=600)
-        self.cog, self.active_id = cog, active_id
+        self.cog, self.active_id, self.previous_game = cog, active_id, previous_game
+        if previous_game is None or active_id is not None:
+            self.remove_item(self.replay)
         if active_id is None:
             self.remove_item(self.hit)
             self.remove_item(self.stand)
@@ -300,7 +306,7 @@ class CasinoView(OwnedView):
             return await self.cog.show(interaction)
         if game not in GAME_CHOICES:
             return await interaction.response.send_modal(BetModal(self.cog, self.guild_id, self.owner_id, game))
-        embed = action_embed(GAME_NAMES[game], EXTRA_RULES[game] + " Wypłata zawiera zwrot stawki.", colour=ACCENT)
+        embed = action_embed("Kasyno", GAME_NAMES[game], EXTRA_RULES[game] + " Wypłata zawiera zwrot stawki.", colour=ACCENT)
         await reply(interaction, embed=embed, view=GameChoiceView(self.cog, self.guild_id, self.owner_id, game))
 
     @discord.ui.button(label="Blackjack", emoji="🃏", style=discord.ButtonStyle.primary, row=0)
@@ -317,7 +323,7 @@ class CasinoView(OwnedView):
         self.cog.ensure_open()
         if self.cog.store.active(interaction.guild_id, interaction.user.id):
             return await self.cog.show(interaction)
-        embed = action_embed("🎡 Ruletka europejska", "37 pól: 0–36. Zero przegrywa zakłady na kolor i parzystość.\n"
+        embed = action_embed("Kasyno", "🎡 Ruletka europejska", "37 pól: 0–36. Zero przegrywa zakłady na kolor i parzystość.\n"
                              "Kolor / parzystość: wypłata **2× stawka**. Numer: **36× stawka**. Wypłaty zawierają zwrot stawki.", colour=ACCENT)
         await reply(interaction, embed=embed, view=RouletteView(self.cog, self.guild_id, self.owner_id))
 
@@ -335,7 +341,7 @@ class CasinoView(OwnedView):
         self.cog.ensure_open()
         if self.cog.store.active(interaction.guild_id, interaction.user.id):
             return await self.cog.show(interaction)
-        embed = action_embed("🪙 Orzeł czy reszka?", "Wybierz stronę monety, a następnie stawkę. Każda strona ma **50% szansy**. "
+        embed = action_embed("Kasyno", "🪙 Orzeł czy reszka?", "Wybierz stronę monety, a następnie stawkę. Każda strona ma **50% szansy**. "
                              "Trafienie wypłaca **2× stawkę**, łącznie z jej zwrotem.", colour=ACCENT)
         await reply(interaction, embed=embed, view=GameChoiceView(self.cog, self.guild_id, self.owner_id, "coinflip"))
 
@@ -345,7 +351,7 @@ class CasinoView(OwnedView):
         self.cog.ensure_open()
         if self.cog.store.active(interaction.guild_id, interaction.user.id):
             return await self.cog.show(interaction)
-        embed = action_embed("🎲 Dwie kości, jeden zakład", "Każda kość ma 6 równych ścian. Obstaw sumę **poniżej 7**, "
+        embed = action_embed("Kasyno", "🎲 Dwie kości, jeden zakład", "Każda kość ma 6 równych ścian. Obstaw sumę **poniżej 7**, "
                              "**dokładnie 7** albo **powyżej 7**.\nPoniżej/powyżej: **2×**. Dokładnie 7: **5×**. "
                              "Wypłata zawiera zwrot stawki. Suma 7 przegrywa zakłady poniżej i powyżej.", colour=ACCENT)
         await reply(interaction, embed=embed, view=GameChoiceView(self.cog, self.guild_id, self.owner_id, "dice"))
@@ -371,7 +377,7 @@ class CasinoView(OwnedView):
         guard(interaction, self.guild_id, self.owner_id)
         payouts = " · ".join(f"{symbol}{symbol}{symbol} **{value}×**" for symbol, value in zip(SLOT_SYMBOLS, SLOT_MULTIPLIERS))
         extra_rules = "\n\n".join(f"**{GAME_NAMES[game]}** · {description}" for game, description in EXTRA_RULES.items())
-        embed = action_embed("📜 Zasady kasyna", "**Blackjack** · Najbliżej 21 bez przekroczenia. As to 1 lub 11. Krupier stoi na 17, także z miękkim asem. "
+        embed = action_embed("Kasyno", "📜 Zasady kasyna", "**Blackjack** · Najbliżej 21 bez przekroczenia. As to 1 lub 11. Krupier stoi na 17, także z miękkim asem. "
                              "Wygrana: 2×, remis: 1×, naturalny blackjack: 2,5× stawki. Brak splitu, podwojenia i ubezpieczenia. Po 5 min bezczynności automatyczny Pas.\n\n"
                              "**Ruletka** · Każde pole 0–36 ma 1/37 szansy. Kolor i parzystość: 2×, pojedynczy numer: 36×. Zero przegrywa kolor/parzystość.\n\n"
                              f"**Automaty** · Każdy z 3 bębnów ma 5 równych symboli. Wygrywają tylko 3 identyczne (1/125 dla konkretnego zestawu).\n{payouts}\n\n"
@@ -391,8 +397,24 @@ class CasinoView(OwnedView):
     async def history(self, interaction, button):
         guard(interaction, self.guild_id, self.owner_id)
         rows = self.cog.store.history(self.guild_id, self.owner_id)
-        text = "\n".join(f"**#{row['id']} · {GAME_NAMES[row['game']]}** · {coins(row['stake'])} → **{coins(row['payout'])}**" for row in rows)
-        await reply(interaction, embed=action_embed("🧾 Twoje ostatnie gry", text or "Jeszcze nie rozegrano żadnej gry.", colour=ACCENT))
+        lines = []
+        for row in rows:
+            net = row["payout"] - row["stake"]
+            lines.append(f"**#{row['id']} · {GAME_NAMES[row['game']]}**\n"
+                         f"Stawka {coins(row['stake'])} · netto **{'+' if net >= 0 else '−'}{coins(abs(net))}**")
+        await reply(interaction, embed=action_embed("Kasyno", "🧾 Twoje ostatnie gry", "\n\n".join(lines) or "Jeszcze nie rozegrano żadnej gry.", colour=ACCENT))
+
+    @discord.ui.button(label="Zagraj ponownie", emoji="🎲", style=discord.ButtonStyle.primary, row=3)
+    async def replay(self, interaction, button):
+        guard(interaction, self.guild_id, self.owner_id)
+        self.cog.ensure_open()
+        if self.cog.store.active(self.guild_id, self.owner_id):
+            return await self.cog.show(interaction)
+        game = self.previous_game
+        await interaction.response.send_modal(
+            BetModal(self.cog, self.guild_id, self.owner_id, game["game"], game.get("choice"),
+                     previous_stake=game["stake"]),
+        )
 
     @discord.ui.button(label="Kasyno / aktywna gra", emoji="🔄", style=discord.ButtonStyle.secondary, row=3)
     async def refresh(self, interaction, button):
@@ -454,7 +476,7 @@ class Casino(commands.Cog):
         if active:
             return await self.final(interaction, active)
         balance = self.bot.game_store.account(interaction.guild_id, interaction.user.id)["balance"]
-        embed = action_embed("🎲 Kasyno serwera", f"Portfel · **{coins(balance)}**\n\n🃏 Blackjack · dobierz lub spasuj\n"
+        embed = action_embed("Kasyno", "🎲 Kasyno serwera", f"Portfel · **{coins(balance)}**\n\n🃏 Blackjack · dobierz lub spasuj\n"
                              "🎡 Ruletka · kolor, parzystość lub numer\n🎰 Automaty · trzy identyczne symbole\n"
                              "🪙 Rzut monetą · orzeł albo reszka\n🎲 Kości · obstaw sumę dwóch kości\n🔮 Plinko · kulka i pola z mnożnikami\n"
                              "🎴 Bakarat · gracz, bankier lub remis\n🔢 Keno · wybierz liczbę\n🏁 Wyścigi · obstaw zawodnika\n"
@@ -465,8 +487,10 @@ class Casino(commands.Cog):
 
     async def final(self, interaction, game, *, timeout=8):
         async with asyncio.timeout(timeout):
-            await reply(interaction, embed=game_embed(game), view=CasinoView(self, interaction.guild_id, interaction.user.id,
-                                                                          game["id"] if game["status"] == "active" else None))
+            active = game["status"] == "active"
+            view = CasinoView(self, interaction.guild_id, interaction.user.id,
+                              game["id"] if active else None, previous_game=None if active else game)
+            await reply(interaction, embed=game_embed(game), view=view)
 
     async def present(self, interaction, game):
         try:

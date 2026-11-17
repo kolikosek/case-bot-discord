@@ -81,8 +81,8 @@ class TempVoiceUiTests(unittest.IsolatedAsyncioTestCase):
         panel = RoomPanel(self.cog, room)
         self.addCleanup(panel.stop)
         self.assertTrue(panel.is_persistent())
-        self.assertEqual(len(panel.children), 13)
-        self.assertEqual(len({item.custom_id for item in panel.children}), 13)
+        self.assertEqual(len(panel.children), 14)
+        self.assertEqual(len({item.custom_id for item in panel.children}), 14)
         self.assertLessEqual(len(panel.to_components()), 5)
         self.assertTrue(panel.lock.disabled)
         self.assertTrue(panel.hide.disabled)
@@ -99,6 +99,14 @@ class TempVoiceUiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await panel.interaction_check(self.interaction(30, administrator=True)))
         with self.assertRaisesRegex(UserError, "nieaktualny"):
             await panel.interaction_check(self.interaction(message_id=701))
+        self.cog.service.store.update(self.room["id"], access={"40": "allow", "41": "block"})
+        owner = self.interaction()
+        await panel.access.callback(owner)
+        message = owner.response.send_message.call_args.kwargs
+        self.assertTrue(message["ephemeral"])
+        self.assertEqual([field.value for field in message["embed"].fields], ["<@40>", "<@41>"])
+        with self.assertRaisesRegex(UserError, "właściciel"):
+            await panel.access.callback(self.interaction(30))
 
     async def test_publication_sends_to_voice_chat_and_records_message(self):
         self.cog.service.store.update(self.room["id"], panel_id=None)

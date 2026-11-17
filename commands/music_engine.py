@@ -10,6 +10,7 @@ import threading
 from typing import Any
 
 import discord
+from utils.style import card
 
 from utils.common import UserError, log_error
 from .music_voice import require_voice_dependencies, voice_runtime_state
@@ -395,7 +396,7 @@ class MusicManager:
         try:
             async with asyncio.timeout(5):
                 safe = discord.utils.escape_mentions(discord.utils.escape_markdown(str(text)[:500]))
-                await channel.send(embed=discord.Embed(title=title, description=safe, colour=0x5865F2),
+                await channel.send(embed=card("Muzyka", title=title, description=safe, colour=0x5865F2),
                                    allowed_mentions=discord.AllowedMentions.none())
         except (discord.HTTPException, OSError, TimeoutError) as error:
             log_error(LOG, "Nie udało się pokazać stanu muzyki", error)
@@ -492,8 +493,10 @@ class MusicManager:
             pass
         await self._dispose(entry)
 
-    async def _cancel_entry(self, state, entry):
+    async def _cancel_entry(self, state, entry, *, queued_only=False):
         async with state.lock:
+            if queued_only and entry not in state.entries:
+                raise UserError("Tego utworu nie ma już wśród oczekujących.")
             entry.cancelled = True
             if entry in state.entries:
                 state.entries.remove(entry)
@@ -533,6 +536,16 @@ class MusicManager:
         if entry is None:
             raise UserError("Nie ma utworu do pominięcia.")
         await self._cancel_entry(state, entry)
+        return self.snapshot(state.guild.id)
+
+    async def remove_queued(self, interaction, entry_id):
+        state = self.check_control(interaction)
+        entry = state.requests.get(entry_id)
+        if entry is None:
+            raise UserError("Tego utworu nie ma już wśród oczekujących.")
+        if entry.requester_id != interaction.user.id and not interaction.permissions.manage_guild:
+            raise UserError("Możesz usunąć swoje utwory. Całą kolejką zarządza administracja.")
+        await self._cancel_entry(state, entry, queued_only=True)
         return self.snapshot(state.guild.id)
 
     async def _disconnect_locked(self, state):

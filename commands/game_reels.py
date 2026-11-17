@@ -47,7 +47,7 @@ def opening_frames(result):
             rows.append(f"**➤ {label} ◀**" if slot == 2 else f"▫️ {label}")
         phase = ("Drop odkryty!" if landed else "Zwalniamy…" if index >= 5 else "Skrzynka się otwiera…")
         colour = rarity_data(best["rarity"])["color"] if landed else CASES
-        embed = AnimationFrame(duration=duration, title=f"{'🎯' if landed else '🎰'} {case['name']}",
+        embed = AnimationFrame(section="Skrzynki", duration=duration, title=f"{'🎯' if landed else '🎰'} {case['name']}",
                                description="\n\n".join(rows), colour=colour)
         embed.add_field(name="📦 Otwierany zestaw", value=f"**{result['count']} × {case['name']}**")
         embed.add_field(name="🪙 Koszt", value=coins(result["cost"]))
@@ -67,7 +67,7 @@ def battle_frames(battle, *, reveal_round, participant, money):
     rounds = battle["result"]["rounds"]
     mode = battle["mode"]
     terminal = mode in {"terminal", "under_terminal"}
-    intro = AnimationFrame(duration=BATTLE_INTRO_DELAY, title=f"⚔️ Bitwa #{battle['id']} · Gotowi?",
+    intro = AnimationFrame(section="Bitwy", duration=BATTLE_INTRO_DELAY, title=f"⚔️ Bitwa #{battle['id']} · Gotowi?",
                            description=f"**{battle['format']} · {MODES[mode]}**\n{MODE_RULES[mode]}\n\n"
                            f"📦 **{len(rounds)} rund** · dropy odkrywamy po kolei", colour=ACCENT)
     intro.set_footer(text=f"Za chwilę otwieramy pierwszą skrzynkę • battle:{battle['id']}")
@@ -80,7 +80,7 @@ def battle_frames(battle, *, reveal_round, participant, money):
         actual = {entry["seat"]: entry for entry in round_result["drops"]}
         for step, duration in enumerate(BATTLE_SPIN_DELAYS):
             landed = step == len(BATTLE_SPIN_DELAYS) - 1
-            embed = AnimationFrame(duration=duration, title=f"{'🎯' if landed else '🎰'} Bitwa #{battle['id']} · Runda {number}/{len(rounds)}",
+            embed = AnimationFrame(section="Bitwy", duration=duration, title=f"{'🎯' if landed else '🎰'} Bitwa #{battle['id']} · Runda {number}/{len(rounds)}",
                                    description=f"{case['emoji']} **{case['name']}**\n"
                                    f"{'Wskaźniki zatrzymane — odkrywamy wartości…' if landed else 'Skrzynki się otwierają…'}\n"
                                    f"{_progress(step + 1, len(BATTLE_SPIN_DELAYS))}",
@@ -126,7 +126,7 @@ def battle_frames(battle, *, reveal_round, participant, money):
         for index, duration in enumerate((0.8, 1.2, 1.8)):
             landed = index == 2
             shown = lottery["winning_team"] if landed else candidates[(_offset(battle["id"]) + index) % len(candidates)]
-            frame = AnimationFrame(duration=duration, title="🎰 Finałowe losowanie Jackpot",
+            frame = AnimationFrame(section="Bitwy", duration=duration, title="🎰 Finałowe losowanie Jackpot",
                                    description=f"**➤ Drużyna {shown} ◀**\n"
                                    + ("🏆 Wylosowano zwycięzców!" if landed else "Wskaźnik zwalnia…"), colour=ACCENT)
             frame.add_field(name="🎟️ Ostateczne szanse", value="\n".join(

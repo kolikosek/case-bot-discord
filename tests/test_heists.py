@@ -56,6 +56,8 @@ class HeistStoreTests(unittest.TestCase):
                 entries = core.history(1, 2)
                 self.assertEqual(sum(row["kind"] == "heist_entry" for row in entries), 1)
                 self.assertEqual(sum(row["kind"] == "heist_payout" for row in entries), 1)
+                self.assertEqual(store.history(1, 2)[0]["status"], "success")
+                self.assertEqual(store.history(2, 2), [])
                 with self.assertRaises(UserError):
                     store.start(1, 2, "vault", "cooldown", now=153)
 

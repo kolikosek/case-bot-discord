@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.common import UserError, admin, defer, log_error, reply
-from utils.style import ACCENT, SUCCESS, DANGER
+from utils.style import ACCENT, SUCCESS, DANGER, card
 from .reputation_store import ReputationStore
 
 
@@ -102,7 +102,7 @@ async def ensure_readonly(guild, channel):
 
 def post_embed(post):
     positive = post["delta"] > 0
-    embed = discord.Embed(title="➕ Przyznano plusa" if positive else "➖ Przyznano minusa",
+    embed = card("Oceny", title="➕ Przyznano plusa" if positive else "➖ Przyznano minusa",
                           description=f"**{escape(post['target_name'], 100)}** · <@{post['user_id']}>",
                           colour=SUCCESS if positive else DANGER,
                           timestamp=datetime.fromtimestamp(post["created_at"], tz=timezone.utc))
@@ -267,7 +267,7 @@ class Reputation(commands.Cog):
     def status_embed(self, guild_id, *, changed=False):
         settings = self.store.settings(guild_id)
         queue = self.store.queue_counts(guild_id)
-        embed = discord.Embed(title="✅ Zapisano system ocen" if changed else "➕➖ Plusy i minusy", colour=ACCENT)
+        embed = card("Oceny", title="✅ Zapisano system ocen" if changed else "➕➖ Plusy i minusy", colour=ACCENT)
         embed.add_field(name="Stan", value="🟢 Włączony" if settings["enabled"] else "⚪ Wyłączony")
         embed.add_field(name="Kanał", value=f"<#{settings['channel_id']}>" if settings["channel_id"] else "Wybierz w opcji `kanal`.")
         embed.add_field(name="Publikowanie", value="Wiadomości publikuje bot. Członkowie mogą czytać; pisanie i tworzenie wątków są wyłączone.", inline=False)
@@ -325,9 +325,20 @@ class Reputation(commands.Cog):
         await reply(interaction, f"📝 Ocena **#{post['id']}** została zapisana. Publikuję ją na kanale ocen…")
         sent = await self.publish(post)
         post = self.store.get(post["guild_id"], post["id"])
-        status = "opublikowana" if sent else "zapisana i oczekuje na publikację; sprawdź kanał oraz uprawnienia bota"
-        await reply(interaction, f"{'✅' if sent else '⏳'} Ocena **#{post['id']}** {status}. "
-                    f"Bilans historii gracza: **{post['plus_total'] - post['minus_total']:+d}**.\n{role_note(post)}")
+        title = f"✅ Ocena #{post['id']} opublikowana" if sent else f"⏳ Ocena #{post['id']} w kolejce"
+        embed = card("Oceny", title=title, colour=SUCCESS if sent else ACCENT,
+                              description=f"Ocena gracza <@{post['user_id']}> została zapisana.")
+        embed.add_field(name="📊 Bilans historii", value=f"**{post['plus_total'] - post['minus_total']:+d}**")
+        if note := role_note(post):
+            embed.add_field(name="🏷️ Postęp rang", value=note, inline=False)
+        view = None
+        if sent and post["message_id"]:
+            view = discord.ui.View()
+            url = f"https://discord.com/channels/{post['guild_id']}/{post['channel_id']}/{post['message_id']}"
+            view.add_item(discord.ui.Button(label="Otwórz opublikowaną ocenę", url=url))
+        elif not sent:
+            embed.add_field(name="Publikacja", value="Sprawdź kanał i uprawnienia przez `/config oceny`.", inline=False)
+        await reply(interaction, embed=embed, view=view)
 
 
 async def setup(bot):

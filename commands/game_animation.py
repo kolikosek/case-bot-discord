@@ -7,6 +7,7 @@ import math
 import aiohttp
 import discord
 
+from utils.style import ACCENT, SECTIONS, label_card
 
 log = logging.getLogger("discordbot.game.animation")
 MIN_FRAME_DELAY = 0.8
@@ -20,8 +21,12 @@ class AnimationFrame(discord.Embed):
     """An ordinary Discord embed with local-only presentation timing."""
     __slots__ = ("duration",)
 
-    def __init__(self, *, duration=MIN_FRAME_DELAY, **kwargs):
+    def __init__(self, *, duration=MIN_FRAME_DELAY, section=None, **kwargs):
+        if section is not None and kwargs.get("colour") in (None, ACCENT):
+            kwargs["colour"] = SECTIONS[section]
         super().__init__(**kwargs)
+        if section is not None:
+            label_card(self, section)
         self.duration = duration
 
     @classmethod

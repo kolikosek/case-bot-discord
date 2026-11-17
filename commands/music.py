@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import SafeView, UserError, defer, reply
-from utils.style import ACCENT
+from utils.style import ACCENT, card
 from .music_engine import MusicManager
 from .music_provider import MusicConfig, MusicProvider, is_youtube_url
 from .music_voice import voice_dependency_state
@@ -26,16 +26,23 @@ def track_text(entry):
     text = f"**{safe(entry.get('title') or 'Plik audio')}**"
     if entry.get("requester_id"):
         text += f" · <@{entry['requester_id']}>"
-    return text + f"\n{STATES.get(entry.get('state'), '🎵 MP3')}"
+    duration = entry.get("duration")
+    length = ""
+    if duration is not None:
+        minutes, seconds = divmod(int(duration), 60)
+        length = f" · {minutes}:{seconds:02d}"
+    return text + f"\n{STATES.get(entry.get('state'), '🎵 MP3')}{length}"
 
 
 def queue_embed(snapshot, *, title="🎵 Muzyka na serwerze"):
     current, queued = snapshot.get("current"), snapshot.get("queue", [])
-    embed = discord.Embed(title=title, colour=ACCENT)
+    embed = card("Muzyka", title=title, colour=ACCENT)
     if current:
+        embed.description = f"**{len(queued)}** w kolejce"
         embed.add_field(name="⏸️ Wstrzymane" if snapshot.get("paused") else "🎧 Aktualny utwór", value=track_text(current), inline=False)
     else:
-        embed.description = "Przygotowuję pliki…" if snapshot.get("preparing") else "Nie trwa odtwarzanie. Dodaj link YouTube lub plik MP3."
+        embed.description = ("Przygotowuję pliki…"
+                             if snapshot.get("preparing") else "Dodaj utwór przez `/music link` lub `/music plik`.")
     if queued:
         lines = [f"**{index}.** {track_text(entry)}" for index, entry in enumerate(queued[:10], 1)]
         for offset in range(0, len(lines), 3):
@@ -45,20 +52,36 @@ def queue_embed(snapshot, *, title="🎵 Muzyka na serwerze"):
             embed.add_field(name="Pozostałe utwory", value=f"Jeszcze {len(queued) - 10} w kolejce.", inline=False)
     if snapshot.get("voice_channel_id"):
         embed.add_field(name="🔊 Kanał głosowy", value=f"<#{snapshot['voice_channel_id']}>")
-    embed.set_footer(text="Wspólna kolejka serwera • sterowanie z tego samego kanału • MP3 usuwane po odtworzeniu")
+    embed.set_footer(text="Sterowanie z kanału bota • z listy możesz usunąć oczekujące utwory")
     return embed
 
 
+class RemoveTrackSelect(discord.ui.Select):
+    def __init__(self, tracks):
+        super().__init__(placeholder="Usuń utwór oczekujący z kolejki", row=2, options=[
+            discord.SelectOption(label=f"{position}. {entry['title']}"[:100], value=entry["id"])
+            for position, entry in tracks[:25]
+        ])
+
+    async def callback(self, interaction):
+        await self.view.cog.remove(interaction, self.values[0])
+
+
 class MusicControls(SafeView):
-    def __init__(self, cog, guild_id):
+    def __init__(self, cog, guild_id, *, viewer=None):
         super().__init__(timeout=300)
         self.cog, self.guild_id = cog, guild_id
         snapshot = cog.manager.snapshot(guild_id)
-        self.pause.disabled = not snapshot.get("current") or snapshot.get("paused", False)
+        self.pause.disabled = (snapshot.get("current") or {}).get("state") != "playing" or snapshot.get("paused", False)
         self.resume.disabled = not snapshot.get("paused", False)
         empty = not snapshot.get("current") and not snapshot.get("queue")
-        self.skip.disabled = empty
+        self.skip.disabled = not snapshot.get("current")
         self.stop_button.disabled = empty and not snapshot.get("connected", False)
+        if viewer is not None:
+            tracks = [(position, entry) for position, entry in enumerate(snapshot["queue"], 1)
+                      if entry["requester_id"] == viewer.user.id or viewer.permissions.manage_guild]
+            if tracks:
+                self.add_item(RemoveTrackSelect(tracks))
 
     async def interaction_check(self, interaction):
         if not await super().interaction_check(interaction):
@@ -121,7 +144,14 @@ class Music(commands.Cog):
 
     async def render(self, interaction, *, title="🎵 Muzyka na serwerze"):
         snapshot = self.manager.snapshot(interaction.guild_id)
-        await reply(interaction, embed=queue_embed(snapshot, title=title), view=MusicControls(self, interaction.guild_id))
+        await reply(interaction, embed=queue_embed(snapshot, title=title),
+                    view=MusicControls(self, interaction.guild_id, viewer=interaction))
+
+    async def remove(self, interaction, entry_id):
+        manager = self.require_manager()
+        await defer(interaction)
+        await manager.remove_queued(interaction, entry_id)
+        await self.render(interaction, title="🗑️ Utwór usunięty z kolejki")
 
     async def add(self, interaction, kind, value):
         self.require_manager()
@@ -209,7 +239,7 @@ class Music(commands.Cog):
             embed.add_field(name="⚠️ Wyciszenie bota", value="Bot jest wyciszony lub ma zablokowane mówienie na serwerze.", inline=False)
         embed.add_field(name="📦 Limity plików", value=f"Do {self.config.max_media_bytes // (1024 * 1024)} MB i {self.config.max_media_seconds // 60} minut. "
                         "Pliki kolejki są tymczasowe; restart zatrzymuje odtwarzanie.", inline=False)
-        await reply(interaction, embed=embed, view=MusicControls(self, interaction.guild_id))
+        await reply(interaction, embed=embed, view=MusicControls(self, interaction.guild_id, viewer=interaction))
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member, before, after):

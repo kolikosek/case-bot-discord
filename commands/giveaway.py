@@ -18,7 +18,7 @@ from utils.common import (
     SafeModal, SafeView, UserError, admin, defer, has_role, log_error, migrate,
     rate_check, reply, report_error, require_module,
 )
-from utils.style import ACCENT, GIVEAWAY, MUTED, SUCCESS, WARNING
+from utils.style import ACCENT, GIVEAWAY, MUTED, SUCCESS, WARNING, card
 
 
 LOG = logging.getLogger(__name__)
@@ -466,7 +466,7 @@ def panel_embed(record, count, original, reroll, now):
     overview = f"**{STATES[status]}**\n{notes[status]}"
     if description:
         overview = f"{overview}\n\n{description}"
-    embed = discord.Embed(
+    embed = card("Giveawaye",
         title=f"🎁 {discord.utils.escape_markdown(record['prize'])}",
         description=overview,
         colour={
@@ -594,9 +594,14 @@ class ParticipantsView(SafeView):
         self.previous.disabled = self.page == 1
         self.next.disabled = self.page == pages
         prize = discord.utils.escape_markdown(contest["prize"])
-        embed = discord.Embed(
+        entered = self.service.db.execute(
+            "SELECT 1 FROM gw_entries WHERE contest_id=? AND user_id=?", (self.contest_id, self.viewer_id),
+        ).fetchone() is not None
+        own_status = "✅ Bierzesz udział" if entered else "🎟️ Możesz dołączyć z panelu konkursu"
+        embed = card("Giveawaye",
             title=f"👥 Uczestnicy giveawayu #{self.contest_id}",
-            description=f"**{prize}**\n\n" + ("\n".join(lines) or "Jeszcze nikt się nie zgłosił."),
+            description=f"**{prize}**\n{own_status} · koniec {stamp(contest['ends_at'])}\n\n"
+                        + ("\n".join(lines) or "Jeszcze nikt się nie zgłosił."),
             colour=GIVEAWAY,
         )
         embed.set_footer(text=f"Zgłoszenia {count} · Strona {self.page}/{pages}")
@@ -789,7 +794,7 @@ class Giveaways(commands.Cog):
     async def notify(self, row, user_id):
         user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
         link = f"https://discord.com/channels/{row['guild_id']}/{row['channel_id']}/{row['message_id']}"
-        embed = discord.Embed(
+        embed = card("Giveawaye",
             title="🏆 Wygrywasz!",
             description=f"Twoja nagroda w giveawayu **#{row['id']}**\n"
                         f"**{discord.utils.escape_markdown(row['prize'])}**",
@@ -958,12 +963,15 @@ class Giveaways(commands.Cog):
         if not rows:
             await reply(interaction, "Na tej stronie nie ma aktywnych ani zaplanowanych giveawayów.")
             return
-        embed = discord.Embed(title="🎁 Giveawaye na serwerze", colour=GIVEAWAY)
+        embed = card("Giveawaye", title="🎁 Giveawaye na serwerze", description="Otwórz wybrany konkurs, aby zobaczyć zasady lub dołączyć.", colour=GIVEAWAY)
         now = self.service.now()
         for row in rows[:5]:
+            destination = f"<#{row['channel_id']}>"
+            if row["message_id"]:
+                destination = f"[Otwórz konkurs](https://discord.com/channels/{row['guild_id']}/{row['channel_id']}/{row['message_id']})"
             embed.add_field(
                 name=f"#{row['id']} · {discord.utils.escape_markdown(row['prize'])}",
-                value=f"{STATES[current_status(row, now)]} · <#{row['channel_id']}>\n⏳ Koniec · {stamp(row['ends_at'])}",
+                value=f"{STATES[current_status(row, now)]} · {destination}\n⏳ Koniec · {stamp(row['ends_at'])}",
                 inline=False,
             )
         embed.set_footer(text=f"Strona {strona}" + (f" · następna {strona + 1}" if len(rows) == 6 else ""))
@@ -989,7 +997,7 @@ class Giveaways(commands.Cog):
         if not rows:
             await reply(interaction, "Na tej stronie nie ma wpisów historii.")
             return
-        embed = discord.Embed(title="🗂️ Historia giveawayów", colour=GIVEAWAY)
+        embed = card("Giveawaye", title="🗂️ Historia giveawayów", colour=GIVEAWAY)
         for row in rows[:5]:
             actor = f"<@{row['actor_id']}>" if row["actor_id"] else "automat"
             outcome = f"\n{result_text(row)}" if row["draw_id"] is not None else ""

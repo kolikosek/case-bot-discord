@@ -46,7 +46,8 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             await bot.prepare_extensions()
             self.assertEqual(
                 {command.name for command in bot.tree.get_commands()},
-                {"giveaway", "ekonomia", "plecak", "skrzynki", "ticket", "config", "pomoc", "kasyno", "ocena"},
+                {"giveaway", "ekonomia", "plecak", "skrzynki", "ticket", "config", "help", "kasyno", "ocena",
+                 "warsztat", "sklep", "odczyt", "music"},
             )
             self.assertEqual(list(bot.commands), [])
             names = {
@@ -59,7 +60,7 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             } <= names)
             self.assertTrue({"setup", "voice", "bitwy stworz", "ticket claim", "ticket manage claim", "skrzynki eq",
                              "skrzynki sprzedaj", "ekonomia daily", "skrzynki bitwy start"}.isdisjoint(names))
-            self.assertEqual(len(names), 28)
+            self.assertEqual(len(names), 43)
             bot.save_settings(1, {"tickets_enabled": False})
             controls = TicketControls(bot.get_cog("Tickets"), "all")
             self.addCleanup(controls.stop)

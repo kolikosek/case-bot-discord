@@ -6,7 +6,7 @@ import discord
 from discord.ext import commands
 
 from utils.common import UserError, log_error, migrate
-from utils.style import ACCENT, SUCCESS
+from utils.style import ACCENT, SUCCESS, card
 
 from .audit_activity import ActivityEvents
 from .audit_moderation import ModerationEvents
@@ -89,7 +89,7 @@ class ServerLogs(ModerationEvents, ActivityEvents, commands.Cog):
 
     def status_embed(self, guild, *, changed=False):
         channel_id, enabled = self.settings(guild.id)
-        embed = discord.Embed(
+        embed = card("Logi serwera",
             title="✅ Zapisano logi serwera" if changed else "📋 Logi serwera",
             description="Zdarzenia są zapisywane na prywatnym kanale dostępnym dla administracji.",
             colour=SUCCESS if changed else ACCENT,
@@ -97,7 +97,12 @@ class ServerLogs(ModerationEvents, ActivityEvents, commands.Cog):
         embed.add_field(name="Stan", value="🟢 Włączone" if enabled else "⚪ Wyłączone")
         embed.add_field(name="Kanał", value=f"<#{channel_id}>" if channel_id else "Wybierz przez `/config logs`")
         embed.add_field(name="Dziennik audytu",
-                        value="Dostępny" if guild.me and guild.me.guild_permissions.view_audit_log else "Brak dostępu")
+                        value="✅ Dostępny" if guild.me and guild.me.guild_permissions.view_audit_log else "⚠️ Brak dostępu")
+        if enabled and channel_id:
+            try:
+                validate_channel(guild, guild.get_channel(channel_id))
+            except UserError as error:
+                embed.add_field(name="⚠️ Wysyłanie wstrzymane", value=str(error), inline=False)
         if not self.bot.intents.members:
             embed.add_field(name="Członkowie", value="Do logów dołączeń i wyjść włącz Server Members Intent w portalu i `DISCORD_MEMBERS_INTENT=true`.", inline=False)
         if not self.bot.intents.message_content:
