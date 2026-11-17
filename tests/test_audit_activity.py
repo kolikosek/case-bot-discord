@@ -92,6 +92,20 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(embed), 6000)
         self.assertEqual(sum(field.name.startswith("Podgląd") for field in embed.fields), 4)
 
+    async def test_private_match_thread_redacts_message_previews(self):
+        lobby = SimpleNamespace(contains_thread=lambda guild_id, channel_id:
+                                (guild_id, channel_id) == (GUILD_ID, CHANNEL_ID))
+        self.logs.bot.get_cog = lambda name: SimpleNamespace(lobby=lobby) if name == "Tournaments" else None
+        record = message(content="tajne hasło turnieju")
+        await self.logs.on_raw_message_delete(payload(cached_message=record))
+        self.assertIn("Prywatne lobby", fields(self.last_log())["Treść"])
+        await self.logs.on_raw_bulk_message_delete(payload(message_ids={MESSAGE_ID}, cached_messages=[record]))
+        self.assertFalse(any(name.startswith("Podgląd") for name in fields(self.last_log())))
+        await self.logs.on_raw_message_edit(payload(cached_message=record, data={
+            "content": "nowe hasło turnieju", "edited_timestamp": discord.utils.utcnow().isoformat(),
+        }))
+        self.assertIn("prywatnym lobby", fields(self.last_log())["Podgląd treści"])
+
     async def test_edit_ignores_automatic_update_with_equivalent_cached_attachments(self):
         before = message(attachments=[SimpleNamespace(id=100, filename="a.png", size=40, description=None)])
         data = {"content": before.content, "attachments": [{"id": "100", "filename": "a.png", "size": 40}],

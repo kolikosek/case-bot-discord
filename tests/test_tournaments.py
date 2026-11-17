@@ -18,6 +18,11 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         self.cog.store.clock = lambda: self.now
         self.cog.match.publish = AsyncMock(return_value=True)
         self.cog.sync_public = AsyncMock(return_value=True)
+        self.cog.lobby.ensure = AsyncMock(return_value=None)
+        self.cog.lobby.close = AsyncMock()
+        self.cog.readiness.prepare = AsyncMock(side_effect=lambda tournament, match, manual=False:
+                                               self.cog.readiness.ensure_checkin(match, manual=manual))
+        self.cog.readiness.close = AsyncMock()
 
     def create(self, teams):
         self.cog.store.set_maps(1, ["Mirage"])
@@ -37,24 +42,35 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
             match = self.cog.bracket.get(tournament_id, match_id)
             self.cog.match.action(interaction, tournament_id, match_id, match["revision"], action, None)
 
-    async def test_finish_advances_and_starts_next_due_only_after_first_manual_start(self):
+    def confirm_both(self, match_id):
+        with self.db:
+            self.db.execute("UPDATE tournament_checkin SET confirmed_a=1,confirmed_b=1 WHERE match_id=?", (match_id,))
+
+    async def test_both_captains_are_required_and_next_match_waits_for_previous(self):
         event = self.create(4)
         event_id = event["id"]
         await self.cog.close_signup(1, event_id)
         first, second, final = self.cog.bracket.matches(event_id)
         self.now = first["scheduled_at"]
         self.assertFalse(await self.cog.start_due(self.cog.store.by_id(event_id)))
-        await self.cog.start_match(1, event_id, first["id"])
+        self.assertIsNone(await self.cog.start_match(1, event_id, first["id"]))
+        self.confirm_both(first["id"])
+        await self.cog.try_ready(event_id, first["id"])
         with self.assertRaises(UserError):
             await self.cog.start_match(1, event_id, second["id"])
         self.finalize(event_id, first["id"])
         await self.cog.after_result(event_id)
         self.assertEqual(self.cog.bracket.get(event_id, second["id"])["status"], "ready")
         self.now = final["scheduled_at"]
+        self.assertFalse(await self.cog.start_due(self.cog.store.by_id(event_id)))
+        self.confirm_both(second["id"])
         self.assertTrue(await self.cog.start_due(self.cog.store.by_id(event_id)))
         self.assertEqual(self.cog.bracket.get(event_id, second["id"])["status"], "live")
         self.finalize(event_id, second["id"])
         await self.cog.after_result(event_id)
+        self.assertEqual(self.cog.bracket.get(event_id, final["id"])["status"], "ready")
+        self.confirm_both(final["id"])
+        await self.cog.try_ready(event_id, final["id"])
         self.assertEqual(self.cog.bracket.get(event_id, final["id"])["status"], "live")
         self.finalize(event_id, final["id"])
         await self.cog.after_result(event_id)

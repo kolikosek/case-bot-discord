@@ -107,6 +107,11 @@ class ActivityEvents:
             return self.bot.get_guild(guild_id)
         return None
 
+    def private_tournament_thread(self, payload):
+        get_cog = getattr(self.bot, "get_cog", None)
+        tournament = get_cog("Tournaments") if get_cog is not None else None
+        return tournament is not None and tournament.lobby.contains_thread(payload.guild_id, payload.channel_id)
+
     def seen_edit(self, payload, edited):
         if edited is None:
             return False
@@ -130,7 +135,9 @@ class ActivityEvents:
         embed = log_card("🗑️ Usunięto wiadomość", "Wiadomości", DANGER)
         message_metadata(embed, payload)
         embed.add_field(name="Autor", value=user_label(author_id(author), author), inline=False)
-        if message is None:
+        if self.private_tournament_thread(payload):
+            preview = "Podgląd ukryty. Prywatne lobby meczu."
+        elif message is None:
             preview = "Treść niedostępna w pamięci bota."
         elif not self.bot.intents.message_content:
             preview = "Podgląd treści wymaga Message Content Intent."
@@ -162,7 +169,7 @@ class ActivityEvents:
                             value=values, inline=False)
         if len(ids) > 100:
             embed.add_field(name="Pozostałe identyfikatory", value=str(len(ids) - 100))
-        if self.bot.intents.message_content:
+        if self.bot.intents.message_content and not self.private_tournament_thread(payload):
             for message in cached[-4:]:
                 author = message.author
                 details = [user_label(author_id(author), author), clipped(message.content, 440) or "Brak tekstu"]
@@ -186,7 +193,8 @@ class ActivityEvents:
             str(raw_author_id), str(author_id(message_author)), str(author_id(cached_author)),
         ):
             return
-        show_content = self.bot.intents.message_content
+        private = self.private_tournament_thread(payload)
+        show_content = self.bot.intents.message_content and not private
         if "content" not in data and "attachments" not in data and (show_content or not data.get("edited_timestamp")):
             return
         edited = discord.utils.parse_time(data.get("edited_timestamp"))
@@ -218,7 +226,8 @@ class ActivityEvents:
                             else "Niedostępne w pamięci bota", inline=False)
             embed.add_field(name="Załączniki po", value=attachment_text(new_info), inline=False)
         if not show_content:
-            embed.add_field(name="Podgląd treści", value="Wymaga Message Content Intent.", inline=False)
+            embed.add_field(name="Podgląd treści", value="Ukryty w prywatnym lobby meczu." if private else
+                            "Wymaga Message Content Intent.", inline=False)
         await self.emit(guild, embed, source_id=payload.channel_id)
 
     def record_voice_session(self, member, before, after):

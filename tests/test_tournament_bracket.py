@@ -1,7 +1,8 @@
+import json
 import sqlite3
 import unittest
 
-from commands.tournament_bracket import TournamentBracket
+from commands.tournament_bracket import TournamentBracket, match_best_of, parse_round_formats
 from utils.common import UserError
 from utils.config import open_database
 
@@ -11,9 +12,12 @@ class TournamentBracketTests(unittest.TestCase):
         self.db = open_database(":memory:")
         self.addCleanup(self.db.close)
         self.db.executescript("""
-            CREATE TABLE tournaments (id INTEGER PRIMARY KEY, starts_at INTEGER, match_interval INTEGER);
+            CREATE TABLE tournaments (
+                id INTEGER PRIMARY KEY, starts_at INTEGER, match_interval INTEGER,
+                best_of INTEGER DEFAULT 1, round_formats_json TEXT DEFAULT '{}', third_place INTEGER DEFAULT 0
+            );
             CREATE TABLE tournament_teams (id INTEGER PRIMARY KEY, tournament_id INTEGER REFERENCES tournaments(id));
-            INSERT INTO tournaments VALUES (1,1000,300),(2,1000,300);
+            INSERT INTO tournaments (id,starts_at,match_interval) VALUES (1,1000,300),(2,1000,300);
             INSERT INTO tournament_teams VALUES (1,1),(2,1),(3,1),(4,1),(5,1),(6,2);
         """)
         self.bracket = TournamentBracket(self.db)
@@ -71,3 +75,38 @@ class TournamentBracketTests(unittest.TestCase):
             self.start(game)
             with self.assertRaises(sqlite3.IntegrityError):
                 self.start(other_semifinal)
+
+    def test_format_can_change_after_drawing_and_bronze_requires_four_entries(self):
+        maps = ["Ancient", "Dust II", "Inferno", "Mirage", "Nuke"]
+        formats = parse_round_formats("r1=BO1, półfinał=BO3,finał=BO5,brąz=BO3", maps)
+        self.assertEqual(formats, {"r1": 1, "polfinal": 3, "final": 5, "braz": 3})
+        with self.assertRaisesRegex(UserError, "5 map"):
+            parse_round_formats("finał=BO5", maps[:3])
+        with self.assertRaisesRegex(UserError, "tylko raz"):
+            parse_round_formats("r1=BO1,runda 1=BO3", maps)
+
+        initial = self.generate(range(1, 4))
+        with self.db:
+            self.db.execute("UPDATE tournaments SET round_formats_json=?,third_place=1 WHERE id=1", (json.dumps(formats),))
+            tournament = self.db.execute("SELECT * FROM tournaments WHERE id=1").fetchone()
+            updated = self.bracket.reconfigure(tournament)
+        self.assertEqual([row["id"] for row in initial], [row["id"] for row in updated])
+        self.assertEqual([match_best_of(tournament, row) for row in updated], [3, 3, 5])
+
+    def test_bronze_gets_semifinal_losers_and_can_finish_after_final(self):
+        self.tournament = dict(self.tournament, third_place=1)
+        first, second, final, bronze = self.generate(range(1, 5))
+        self.assertEqual(bronze["kind"], "bronze")
+        self.assertLess(bronze["scheduled_at"], final["scheduled_at"])
+        with self.db:
+            self.assertIsNone(self.bracket.forfeit(first, first["team_a_id"], "Nieobecność drugiej drużyny"))
+            self.start(second)
+            self.assertIsNone(self.bracket.advance(second, second["team_b_id"]))
+            bronze = self.bracket.get(1, bronze["id"])
+            self.assertEqual((bronze["team_a_id"], bronze["team_b_id"]), (first["team_b_id"], second["team_a_id"]))
+            self.assertEqual(self.bracket.get(1, first["id"])["forfeit_reason"], "Nieobecność drugiej drużyny")
+            self.start(final)
+            self.assertIsNone(self.bracket.advance(final, first["team_a_id"]))
+            self.assertEqual(self.bracket.placements(1), (first["team_a_id"], second["team_b_id"], None))
+            self.assertEqual(self.bracket.forfeit(bronze, bronze["team_a_id"], "Wycofanie"), first["team_a_id"])
+            self.assertEqual(self.bracket.placements(1), (first["team_a_id"], second["team_b_id"], bronze["team_a_id"]))

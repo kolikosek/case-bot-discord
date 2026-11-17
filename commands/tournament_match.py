@@ -10,6 +10,7 @@ import discord
 
 from utils.common import SafeModal, UserError, admin, defer, log_error, rate_check, reply, report_error
 from utils.style import SUCCESS, WARNING, card
+from .tournament_bracket import match_best_of
 
 
 LOG = logging.getLogger("discordbot.tournaments.matches")
@@ -119,7 +120,7 @@ def map_change(match, best_of, selected, actor_id, *, replacement=False):
 
 
 def match_card(tournament, match, teams):
-    best_of = tournament["best_of"]
+    best_of = match_best_of(tournament, match)
     maps = json.loads(match["maps_json"])
     results = json.loads(match["results_json"])
     round_scores = json.loads(match["round_scores_json"])
@@ -145,6 +146,8 @@ def match_card(tournament, match, teams):
     elif match["status"] == "finished":
         winner = next(team for team in teams if team["id"] == match["winner_id"])
         embed.add_field(name="🏆 Wygrana drużyna", value=clean(winner["name"]), inline=False)
+        if match["forfeit_reason"]:
+            embed.add_field(name="Walkower", value=clean(match["forfeit_reason"])[:1024], inline=False)
     elif clinched:
         embed.add_field(name="📝 Wynik do potwierdzenia", value="Administrator może zatwierdzić wynik lub cofnąć ostatnią mapę.",
                         inline=False)
@@ -186,7 +189,7 @@ def match_view(tournament, match):
     status = match["status"]
     view = discord.ui.View(timeout=None)
     if status == "veto":
-        phase, remaining = map_phase(match, tournament["best_of"])
+        phase, remaining = map_phase(match, match_best_of(tournament, match))
         side = SIDES[match["next_side"]]
         view.add_item(discord.ui.Select(
             custom_id=match_controls_id(match, "map"),
@@ -200,7 +203,7 @@ def match_view(tournament, match):
         ))
     elif status == "live":
         scored = match["score_a"] + match["score_b"] > 0
-        clinched = max(match["score_a"], match["score_b"]) >= tournament["best_of"] // 2 + 1
+        clinched = max(match["score_a"], match["score_b"]) >= match_best_of(tournament, match) // 2 + 1
         for action, label, emoji, style in (
             ("round_a", "+1 runda A", "🔵", discord.ButtonStyle.primary),
             ("round_b", "+1 runda B", "🔴", discord.ButtonStyle.danger),
@@ -257,7 +260,7 @@ class TournamentMatches:
                                (tournament_id,)).fetchone():
                 raise UserError("Najpierw zakończ lub zatwierdź wynik trwającego meczu.")
             pool = json.loads(tournament["maps_json"])
-            best_of = tournament["best_of"]
+            best_of = match_best_of(tournament, match)
             if len(pool) < best_of:
                 raise UserError(f"Pula BO{best_of} wymaga przynajmniej {best_of} map.")
             direct = len(pool) == best_of == 1
@@ -285,12 +288,12 @@ class TournamentMatches:
                 return False
             return await self.publish(self.cog.store.get(guild["guild_id"], tournament_id), match)
 
-    def mark_deleted(self, guild_id, channel_id, message_id):
+    def mark_deleted(self, guild_id, message_id):
         with self.db:
             self.db.execute("""UPDATE tournament_matches SET message_id=NULL, dirty=1, revision=revision+1
                 WHERE message_id=? AND status IN ('veto','live') AND tournament_id IN (
-                SELECT id FROM tournaments WHERE guild_id=? AND channel_id=?
-            )""", (message_id, guild_id, channel_id))
+                SELECT id FROM tournaments WHERE guild_id=?
+                )""", (message_id, guild_id))
 
     async def find_card(self, channel, match):
         after = datetime.fromtimestamp(match["started_at"] - 5, timezone.utc)
@@ -306,7 +309,8 @@ class TournamentMatches:
         return None
 
     async def publish(self, tournament, match, *, recover=True):
-        channel = self.bot.get_partial_messageable(tournament["channel_id"], guild_id=tournament["guild_id"])
+        channel_id = self.cog.lobby.channel_id(tournament, match)
+        channel = self.bot.get_partial_messageable(channel_id, guild_id=tournament["guild_id"])
         params = dict(embed=match_card(tournament, match, self.teams(match)), view=match_view(tournament, match),
                       allowed_mentions=NO_MENTIONS)
         message_id = match["message_id"]
@@ -341,7 +345,7 @@ class TournamentMatches:
             raise UserError("Otwórz panel meczu na serwerze.")
         tournament = self.cog.store.get(interaction.guild_id, tournament_id)
         match = self.cog.bracket.get(tournament_id, match_id)
-        if tournament["channel_id"] != interaction.channel_id or match["message_id"] != interaction.message.id:
+        if self.cog.lobby.channel_id(tournament, match) != interaction.channel_id or match["message_id"] != interaction.message.id:
             raise UserError("Użyj przycisków na aktualnej karcie meczu.")
         if tournament["status"] != "running" or match["status"] not in ACTIVE:
             raise UserError("Ten mecz nie jest aktywny.")
@@ -382,7 +386,7 @@ class TournamentMatches:
                 raise UserError("Sędzia zastępujący kapitana nie może grać w tym meczu.")
         elif user_id != teams[match["next_side"]]["captain_id"]:
             raise UserError(f"Teraz wybiera kapitan strony {SIDES[match['next_side']]}.")
-        maps, remaining, history, next_side = map_change(match, tournament["best_of"], value, user_id,
+        maps, remaining, history, next_side = map_change(match, match_best_of(tournament, match), value, user_id,
                                                          replacement=replacement)
         self.db.execute("""UPDATE tournament_matches SET maps_json=?, remaining_maps_json=?, veto_json=?,
                         next_side=?, status=? WHERE id=?""",
@@ -400,7 +404,7 @@ class TournamentMatches:
 
     def rounds_for_current_map(self, interaction, tournament, match):
         self.check_scoring(interaction, match)
-        if max(match["score_a"], match["score_b"]) >= tournament["best_of"] // 2 + 1:
+        if max(match["score_a"], match["score_b"]) >= match_best_of(tournament, match) // 2 + 1:
             raise UserError("Seria jest rozstrzygnięta. Cofnij ostatnią mapę, aby poprawić rundy.")
         index = len(json.loads(match["results_json"]))
         scores = json.loads(match["round_scores_json"])
@@ -431,7 +435,7 @@ class TournamentMatches:
 
     def score(self, interaction, tournament, match, teams, action):
         self.check_scoring(interaction, match)
-        target = tournament["best_of"] // 2 + 1
+        target = match_best_of(tournament, match) // 2 + 1
         clinched = max(match["score_a"], match["score_b"]) >= target
         if action == "finish":
             if not clinched:
@@ -475,4 +479,4 @@ class TournamentMatches:
             await reply(interaction, detail)
         finally:
             if action == "finish":
-                await self.cog.after_result(tournament_id)
+                await self.cog.after_result(tournament_id, match_id)

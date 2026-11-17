@@ -1,7 +1,11 @@
 """Trwała drabinka pojedynczej eliminacji i terminarz meczów."""
+import json
+import re
 import time
+import unicodedata
 
 from utils.common import UserError, migrate
+from .tournament_store import ROUND_SELECTORS, validate_round_formats
 
 
 SCHEMA = """
@@ -37,6 +41,53 @@ CREATE UNIQUE INDEX tournament_one_active ON tournament_matches(tournament_id)
 CREATE INDEX tournament_match_schedule ON tournament_matches(tournament_id, status, scheduled_at);
 """
 
+ROUND_ALIASES = {
+    "sf": "polfinal", "semifinal": "polfinal", "polfinaly": "polfinal",
+    "f": "final", "trzeciemiejsce": "braz", "3miejsce": "braz",
+}
+
+
+def selector(value):
+    normalized = unicodedata.normalize("NFKD", value.casefold().replace("ł", "l"))
+    token = "".join(char for char in normalized if not (char.isspace() or unicodedata.combining(char)))
+    if re.fullmatch(r"(?:runda|r)?[1-5]", token):
+        return f"r{token[-1]}"
+    return ROUND_ALIASES.get(token, token)
+
+
+def parse_round_formats(text, maps, default=None):
+    """Read distinct stage overrides and validate against the tournament's map pool."""
+    formats = {}
+    if text is not None and selector(text) not in ("", "-", "domyslne"):
+        for entry in text.split(","):
+            raw_round, _, raw_bo = entry.partition("=")
+            round_key = selector(raw_round)
+            series = re.fullmatch(r"(?:bo\s*)?([135])", raw_bo.strip().casefold())
+            if round_key not in ROUND_SELECTORS or series is None:
+                raise UserError("Ustaw formaty w postaci `r1=BO1,polfinal=BO3,final=BO5,braz=BO3`.")
+            if round_key in formats:
+                raise UserError("Każdą rundę lub etap podaj tylko raz.")
+            formats[round_key] = int(series[1])
+    validate_round_formats(maps, default, formats)
+    return formats
+
+
+def match_best_of(tournament, match):
+    """Older match rows inherit the format stored on their tournament."""
+    return match["best_of"] or tournament["best_of"]
+
+
+def scheduled_best_of(default, formats, match, final_round):
+    if match["kind"] == "bronze":
+        return formats.get("braz", default)
+    round_no = match["round_no"]
+    stage = "final" if round_no == final_round else "polfinal" if round_no == final_round - 1 else None
+    return formats.get(stage, formats.get(f"r{round_no}", default))
+
+
+def other_team(match, winner_id):
+    return match["team_b_id"] if winner_id == match["team_a_id"] else match["team_a_id"]
+
 
 def seeded_order(size):
     """Układa rozstawienie tak, aby najwyższe numery miały najniższe jako rywali."""
@@ -56,6 +107,12 @@ class TournamentBracket:
         migrate(db, "tournament_bracket", 2, """
             ALTER TABLE tournament_matches ADD COLUMN round_scores_json TEXT NOT NULL DEFAULT '{}';
             UPDATE tournament_matches SET dirty=1, revision=revision+1 WHERE status IN ('veto','live');
+        """)
+        migrate(db, "tournament_bracket", 3, """
+            ALTER TABLE tournament_matches ADD COLUMN best_of INTEGER CHECK(best_of IN (1,3,5));
+            ALTER TABLE tournament_matches ADD COLUMN kind TEXT NOT NULL DEFAULT 'main' CHECK(kind IN ('main','bronze'));
+            ALTER TABLE tournament_matches ADD COLUMN forfeit_reason TEXT;
+            CREATE UNIQUE INDEX tournament_one_bronze ON tournament_matches(tournament_id) WHERE kind='bronze';
         """)
 
     def get(self, tournament_id, match_id):
@@ -123,7 +180,45 @@ class TournamentBracket:
             previous = current
             round_no += 1
             matches_in_round //= 2
+        return self.reconfigure(tournament)
+
+    def reconfigure(self, tournament):
+        tournament_id = tournament["id"]
+        rows = self.matches(tournament_id)
+        if not rows:
+            return rows
+        if any(row["status"] in ("veto", "live", "finished") for row in rows):
+            raise UserError("Format zmienisz przed rozpoczęciem pierwszego meczu.")
+        main = [row for row in rows if row["kind"] == "main"]
+        final = main[-1]
+        entrants = sum(bool(row["team_a_id"]) + bool(row["team_b_id"]) for row in main if row["round_no"] == 1)
+        bronze = next((row for row in rows if row["kind"] == "bronze"), None)
+        self.update_bronze(tournament, final, bronze, enabled=bool(tournament["third_place"] and entrants >= 4))
+        formats = json.loads(tournament["round_formats_json"])
+        for match in self.matches(tournament_id):
+            best_of = scheduled_best_of(tournament["best_of"], formats, match, final["round_no"])
+            self.db.execute("UPDATE tournament_matches SET best_of=?, revision=revision+1 WHERE id=? AND best_of IS NOT ?",
+                            (best_of, match["id"], best_of))
         return self.matches(tournament_id)
+
+    def update_bronze(self, tournament, final, bronze, *, enabled):
+        if enabled and bronze is None:
+            self.db.execute(
+                """INSERT INTO tournament_matches
+                   (tournament_id,round_no,slot,source_a_id,source_b_id,status,scheduled_at,kind)
+                   VALUES (?,?,2,?,?,'waiting',?,'bronze')""",
+                (tournament["id"], final["round_no"], final["source_a_id"], final["source_b_id"],
+                 final["scheduled_at"]),
+            )
+            self.db.execute(
+                "UPDATE tournament_matches SET scheduled_at=scheduled_at+?,revision=revision+1 WHERE id=?",
+                (tournament["match_interval"], final["id"]),
+            )
+        elif not enabled and bronze is not None:
+            if final["scheduled_at"] - bronze["scheduled_at"] == tournament["match_interval"]:
+                self.db.execute("UPDATE tournament_matches SET scheduled_at=?,revision=revision+1 WHERE id=?",
+                                (bronze["scheduled_at"], final["id"]))
+            self.db.execute("DELETE FROM tournament_matches WHERE id=?", (bronze["id"],))
 
     def reschedule(self, tournament_id, match_id, starts_at):
         match = self.get(tournament_id, match_id)
@@ -168,7 +263,7 @@ class TournamentBracket:
         # Clear propagated byes before swapping. Two changed sources can meet in round two.
         self.db.execute(
             """UPDATE tournament_matches SET team_a_id=NULL,team_b_id=NULL,status='waiting'
-               WHERE tournament_id=? AND round_no=2""",
+               WHERE tournament_id=? AND round_no=2 AND kind='main'""",
             (tournament_id,),
         )
         for match in positions.values():
@@ -183,35 +278,71 @@ class TournamentBracket:
                team_a_id=(SELECT winner_id FROM tournament_matches WHERE id=next.source_a_id),
                team_b_id=(SELECT winner_id FROM tournament_matches WHERE id=next.source_b_id),
                revision=revision+1
-               WHERE tournament_id=? AND round_no=2""",
+               WHERE tournament_id=? AND round_no=2 AND kind='main'""",
             (tournament_id,),
         )
         self.db.execute(
-            """UPDATE tournament_matches SET status='ready' WHERE tournament_id=? AND round_no=2
+            """UPDATE tournament_matches SET status='ready' WHERE tournament_id=? AND round_no=2 AND kind='main'
                AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL""",
             (tournament_id,),
         )
 
     def advance(self, match, winner_team_id):
+        return self.finish(match, winner_team_id)
+
+    def forfeit(self, match, winner_team_id, reason):
+        reason = reason.strip()
+        if not 1 <= len(reason) <= 300:
+            raise UserError("Podaj powód walkowera o długości od 1 do 300 znaków.")
+        started = self.db.execute("""SELECT 1 FROM tournament_matches
+            WHERE tournament_id=? AND id<>? AND status IN ('veto','live')""",
+                                  (match["tournament_id"], match["id"])).fetchone()
+        if started is not None:
+            raise UserError("Najpierw zakończ aktualnie rozgrywany mecz.")
+        return self.finish(match, winner_team_id, reason=reason)
+
+    def finish(self, match, winner_team_id, *, reason=None):
         tournament_id, match_id = match["tournament_id"], match["id"]
+        match = self.get(tournament_id, match_id)
         updated = self.db.execute(
-            """UPDATE tournament_matches SET status='finished',winner_id=?,finished_at=?,dirty=1
-               WHERE tournament_id=? AND id=? AND status='live' AND ? IN (team_a_id,team_b_id)""",
-            (winner_team_id, int(time.time()), tournament_id, match_id, winner_team_id),
+            """UPDATE tournament_matches SET status='finished',winner_id=?,finished_at=?,forfeit_reason=?,
+                 revision=revision+1,dirty=(started_at IS NOT NULL)
+               WHERE tournament_id=? AND id=? AND team_a_id IS NOT NULL AND team_b_id IS NOT NULL
+                 AND (status='live' OR (? IS NOT NULL AND status IN ('ready','veto')))
+                 AND ? IN (team_a_id,team_b_id)""",
+            (winner_team_id, int(time.time()), reason, tournament_id, match_id, reason, winner_team_id),
         )
         if not updated.rowcount:
-            raise UserError("Ten mecz nie jest rozgrywany albo zwycięzca nie bierze w nim udziału.")
-        successor = self.db.execute(
+            raise UserError("Mecz nie jest gotowy do rozstrzygnięcia lub zwycięzca w nim nie gra.")
+        successors = self.db.execute(
             """SELECT * FROM tournament_matches WHERE tournament_id=? AND (source_a_id=? OR source_b_id=?)""",
             (tournament_id, match_id, match_id),
+        ).fetchall()
+        for successor in successors:
+            entrant = other_team(match, winner_team_id) if successor["kind"] == "bronze" else winner_team_id
+            team_a = entrant if match_id == successor["source_a_id"] else successor["team_a_id"]
+            team_b = entrant if match_id == successor["source_b_id"] else successor["team_b_id"]
+            self.db.execute(
+                """UPDATE tournament_matches SET team_a_id=?,team_b_id=?,status=?,revision=revision+1 WHERE id=?""",
+                (team_a, team_b, "ready" if team_a is not None and team_b is not None else "waiting", successor["id"]),
+            )
+        if successors:
+            return None
+        pending_bronze = self.db.execute(
+            "SELECT 1 FROM tournament_matches WHERE tournament_id=? AND kind='bronze' AND status<>'finished'",
+            (tournament_id,),
         ).fetchone()
-        if successor is None:
-            return winner_team_id
-        team_a = winner_team_id if match_id == successor["source_a_id"] else successor["team_a_id"]
-        team_b = winner_team_id if match_id == successor["source_b_id"] else successor["team_b_id"]
-        status = "ready" if team_a is not None and team_b is not None else "waiting"
-        self.db.execute(
-            """UPDATE tournament_matches SET team_a_id=?,team_b_id=?,status=?,revision=revision+1 WHERE id=?""",
-            (team_a, team_b, status, successor["id"]),
-        )
-        return None
+        return None if pending_bronze else self.placements(tournament_id)[0]
+
+    def placements(self, tournament_id):
+        final = self.db.execute(
+            """SELECT * FROM tournament_matches WHERE tournament_id=? AND kind='main'
+               ORDER BY round_no DESC LIMIT 1""", (tournament_id,),
+        ).fetchone()
+        bronze = self.db.execute(
+            "SELECT winner_id FROM tournament_matches WHERE tournament_id=? AND kind='bronze' AND status='finished'",
+            (tournament_id,),
+        ).fetchone()
+        champion = final["winner_id"] if final is not None and final["status"] == "finished" else None
+        return (champion, other_team(final, champion) if champion is not None else None,
+                bronze["winner_id"] if bronze else None)

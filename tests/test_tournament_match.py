@@ -21,6 +21,7 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
         self.teams = TournamentTeams(self.bot)
         self.bracket = TournamentBracket(self.db)
         self.cog = SimpleNamespace(bot=self.bot, store=self.store, bracket=self.bracket,
+                                   lobby=SimpleNamespace(channel_id=lambda tournament, _: tournament["channel_id"]),
                                    after_result=AsyncMock())
         self.runtime = TournamentMatches(self.cog)
         self.store.set_maps(1, ["Ancient", "Dust II", "Inferno", "Mirage", "Nuke"])
@@ -93,7 +94,7 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(self.runtime, "publish", return_value=True):
             await self.runtime.handle(self.interaction(99, is_admin=True), self.tournament_id, self.match_id,
                                       current["revision"], "finish", None)
-        self.cog.after_result.assert_awaited_once_with(self.tournament_id)
+        self.cog.after_result.assert_awaited_once_with(self.tournament_id, self.match_id)
         self.assertEqual(self.row()["status"], "finished")
         self.assertEqual(self.bracket.get(self.tournament_id, self.final["id"])["team_a_id"], current["team_a_id"])
 
@@ -101,7 +102,7 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
         self.runtime.begin(1, self.tournament_id, self.match_id)
         with self.db:
             self.db.execute("UPDATE tournament_matches SET message_id=21 WHERE id=?", (self.match_id,))
-        self.runtime.mark_deleted(1, 10, 21)
+        self.runtime.mark_deleted(1, 21)
         self.assertIsNone(self.row()["message_id"])
         self.assertEqual(self.row()["dirty"], 1)
         channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=22)))

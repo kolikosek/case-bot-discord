@@ -7,6 +7,7 @@ from utils.common import UserError, migrate
 
 DEFAULT_MAPS = ("Ancient", "Anubis", "Dust II", "Inferno", "Mirage", "Nuke", "Train")
 MAX_ACTIVE = 8
+ROUND_SELECTORS = frozenset(("r1", "r2", "r3", "r4", "r5", "polfinal", "final", "braz"))
 SCHEMA = """
 CREATE TABLE tournament_settings (
     guild_id INTEGER PRIMARY KEY,
@@ -50,11 +51,26 @@ def parse_maps(value):
     return maps
 
 
+def validate_round_formats(maps, default, overrides):
+    if set(overrides) - ROUND_SELECTORS:
+        raise UserError("Wybierz rundę od r1 do r5, półfinał, finał lub brąz.")
+    formats = (*overrides.values(), default) if default is not None else tuple(overrides.values())
+    if any(best_of not in (1, 3, 5) for best_of in formats):
+        raise UserError("Dostępne formaty to BO1, BO3 i BO5.")
+    required = max(formats, default=0)
+    if len(maps) < required:
+        raise UserError(f"BO{required} wymaga co najmniej {required} map. Sprawdź pulę map turnieju.")
+
+
 class TournamentStore:
     def __init__(self, db, clock=time.time):
         self.db = db
         self.clock = clock
         migrate(db, "tournaments", 1, SCHEMA)
+        migrate(db, "tournaments", 2, """
+            ALTER TABLE tournaments ADD COLUMN round_formats_json TEXT NOT NULL DEFAULT '{}';
+            ALTER TABLE tournaments ADD COLUMN third_place INTEGER NOT NULL DEFAULT 0 CHECK(third_place IN (0,1));
+        """)
 
     def now(self):
         return int(self.clock())
@@ -89,7 +105,7 @@ class TournamentStore:
                             (guild_id, json.dumps(maps, ensure_ascii=False)))
 
     def create(self, guild_id, channel_id, owner_id, name, team_size, best_of, starts_at,
-               signup_until, team_limit, match_interval, auto_next):
+               signup_until, team_limit, match_interval, auto_next, *, round_formats=None, third_place=False):
         name = name.strip()
         if not name or len(name) > 80:
             raise UserError("Podaj nazwę turnieju do 80 znaków.")
@@ -97,8 +113,8 @@ class TournamentStore:
         if not now + 60 <= signup_until <= starts_at <= now + 120 * 86400:
             raise UserError("Wybierz przyszły start do 120 dni. Zapisy muszą kończyć się od minuty od teraz do startu turnieju.")
         maps = self.maps(guild_id)
-        if len(maps) < best_of:
-            raise UserError(f"BO{best_of} wymaga co najmniej {best_of} map. Ustaw pulę w `/config turniej`.")
+        round_formats = {} if round_formats is None else round_formats
+        validate_round_formats(maps, best_of, round_formats)
         with self.db:
             count = self.db.execute("""SELECT count(*) FROM tournaments
                 WHERE guild_id=? AND status IN ('signup','scheduled','running')""", (guild_id,)).fetchone()[0]
@@ -106,11 +122,22 @@ class TournamentStore:
                 raise UserError(f"Na tym serwerze może być do {MAX_ACTIVE} aktywnych turniejów.")
             cursor = self.db.execute("""INSERT INTO tournaments
                 (guild_id,channel_id,owner_id,name,team_size,best_of,starts_at,signup_until,
-                 team_limit,match_interval,maps_json,auto_next,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 team_limit,match_interval,maps_json,auto_next,created_at,round_formats_json,third_place)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (guild_id, channel_id, owner_id, name, team_size, best_of, starts_at, signup_until,
-                 team_limit, match_interval, json.dumps(maps, ensure_ascii=False), auto_next, now))
+                 team_limit, match_interval, json.dumps(maps, ensure_ascii=False), auto_next, now,
+                 json.dumps(round_formats), third_place))
         return self.by_id(cursor.lastrowid)
+
+    def set_format(self, tournament_id, best_of, round_formats, third_place):
+        tournament = self.by_id(tournament_id)
+        if tournament is None or tournament["status"] not in ("signup", "scheduled"):
+            raise UserError("Format zmienisz przed rozpoczęciem pierwszego meczu.")
+        validate_round_formats(json.loads(tournament["maps_json"]), best_of, round_formats)
+        self.db.execute("""UPDATE tournaments SET best_of=?,round_formats_json=?,third_place=?,
+            dirty=1,retry_at=0,revision=revision+1 WHERE id=?""",
+            (best_of, json.dumps(round_formats), third_place, tournament_id))
+        return self.by_id(tournament_id)
 
     def recent(self, guild_id):
         return self.db.execute("""SELECT * FROM tournaments WHERE guild_id=?

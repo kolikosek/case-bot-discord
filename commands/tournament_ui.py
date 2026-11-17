@@ -1,4 +1,5 @@
 """Public tournament cards and the administrator's match controls."""
+import json
 from itertools import groupby
 
 import discord
@@ -6,6 +7,7 @@ import discord
 from utils.common import SafeModal, SafeView, UserError, admin, reply
 from utils.style import DANGER, SUCCESS, WARNING, card
 from .giveaway import parse_date
+from .tournament_bracket import match_best_of
 
 
 SECTION = "Turnieje"
@@ -22,8 +24,9 @@ MATCH_STATUS = {
 }
 
 
-def link(tournament, message_id):
-    return f"https://discord.com/channels/{tournament['guild_id']}/{tournament['channel_id']}/{message_id}"
+def link(tournament, message_id, *, channel_id=None):
+    channel_id = channel_id or tournament["channel_id"]
+    return f"https://discord.com/channels/{tournament['guild_id']}/{channel_id}/{message_id}"
 
 
 def short_name(value, limit=45):
@@ -39,7 +42,8 @@ def tour_embed(tournament, names, counts, now):
     status, colour = TOURNAMENT_STATUS[tournament["status"]]
     size = tournament["team_size"]
     embed = card(SECTION, title=f"🏆 {tournament['name']}", description=status, colour=colour)
-    embed.add_field(name="Format", value=f"**{size}v{size} · BO{tournament['best_of']}**")
+    mode = " · format wg rund" if json.loads(tournament["round_formats_json"]) else ""
+    embed.add_field(name="Format", value=f"**{size}v{size} · BO{tournament['best_of']}**{mode}")
     embed.add_field(name="Start turnieju", value=f"<t:{tournament['starts_at']}:F>")
     if tournament["status"] == "signup":
         registered, complete = counts
@@ -66,18 +70,22 @@ def participant(match, side, names, limit=45):
     if team is not None:
         return short_name(names.get(team, f"Drużyna #{team}"), limit)
     source = match[f"source_{side}_id"]
-    return f"Wygrany #{source}" if source is not None else "Wolny los"
+    source_name = "Przegrany" if match["kind"] == "bronze" else "Wygrany"
+    return f"{source_name} #{source}" if source is not None else "Wolny los"
 
 
-def bracket_embed(tournament, matches, names):
+def bracket_embed(tournament, matches, names, *, placements, active_public):
     status, colour = TOURNAMENT_STATUS[tournament["status"]]
     embed = card(SECTION, title=f"🗓️ Drabinka · {tournament['name']}", description=status, colour=colour)
     if not matches:
         embed.description = "Drabinka pojawi się po zakończeniu zapisów."
         return embed
     last_round = matches[-1]["round_no"]
-    for round_no, entries in groupby(matches, lambda row: row["round_no"]):
-        label = "🏆 Finał" if round_no == last_round else f"Runda {round_no}"
+    for (round_no, kind), entries in groupby(matches, lambda row: (row["round_no"], row["kind"])):
+        if kind == "bronze":
+            label = "🥉 Mecz o trzecie miejsce"
+        else:
+            label = "🏆 Finał" if round_no == last_round else f"Runda {round_no}"
         lines = []
         rendered = list(entries)
         for match in rendered:
@@ -85,23 +93,27 @@ def bracket_embed(tournament, matches, names):
             right = safe_name(participant(match, "b", names, 16), 18)
             state = match["status"]
             start = match["scheduled_at"]
-            if state in {"finished", "live", "veto"}:
+            if match["forfeit_reason"]:
+                winner = "A" if match["team_a_id"] == match["winner_id"] else "B"
+                timing = f"Wygrywa {winner} · walkower ({safe_name(match['forfeit_reason'], 24)})"
+            elif state in {"finished", "live", "veto"}:
                 timing = f"**{match['score_a']}:{match['score_b']}** · {MATCH_STATUS[state]}"
             elif state == "bye":
                 timing = "Awans"
             else:
                 timing = f"<t:{start}:f>" if start else MATCH_STATUS[state]
-            lines.append(f"`#{match['id']}` {left} **–** {right} · {timing}")
+            lines.append(f"`#{match['id']}` {left} **–** {right} · BO{match_best_of(tournament, match)} · {timing}")
         for offset in range(0, len(lines), 4):
             embed.add_field(name=label if offset == 0 else f"{label} · cd.",
                             value="\n".join(lines[offset:offset + 4]), inline=False)
     active = next((row for row in matches if row["status"] in {"veto", "live"}), None)
-    if active and active["message_id"]:
+    if active and active["message_id"] and active_public:
         embed.add_field(name="🎮 Aktualny mecz",
                         value=f"[Przejdź do panelu #{active['id']}]({link(tournament, active['message_id'])})")
-    if tournament["champion_team_id"]:
-        winner = names.get(tournament["champion_team_id"], "Drużyna")
-        embed.add_field(name="🥇 Zwycięzca", value=safe_name(winner), inline=False)
+    podium = [f"{medal} {safe_name(names.get(team_id, 'Drużyna'))}"
+              for medal, team_id in zip(("🥇", "🥈", "🥉"), placements, strict=True) if team_id]
+    if podium:
+        embed.add_field(name="Podium", value="\n".join(podium), inline=False)
     embed.set_footer(text=f"Turniej #{tournament['id']} · godziny w Twojej strefie")
     return embed
 
@@ -134,7 +146,8 @@ class MatchSelect(discord.ui.Select):
     def __init__(self, rows, names, selected, row):
         super().__init__(placeholder="Wybierz mecz" if not row else "Wybierz mecz z kolejnych rund", row=row,
                          options=[
-                            discord.SelectOption(label=f"#{match['id']} · Runda {match['round_no']}",
+                            discord.SelectOption(label=(f"#{match['id']} · O brąz" if match["kind"] == "bronze"
+                                                        else f"#{match['id']} · Runda {match['round_no']}"),
                                                  description=(f"{participant(match, 'a', names, 30)} – "
                                                               f"{participant(match, 'b', names, 30)}"),
                                                  value=str(match["id"]), default=match["id"] == selected)
@@ -180,6 +193,9 @@ class TournamentAdminView(SafeView):
         self.toggle_auto.disabled = status not in {"scheduled", "running"}
         self.toggle_auto.label = "Auto-start kolejnych: włączony" if tournament["auto_next"] else "Auto-start kolejnych: wyłączony"
         self.cancel.disabled = status not in {"signup", "scheduled"}
+        if status in {"signup", "scheduled"}:
+            embed.add_field(name="Format rund i mecz o brąz",
+                            value=f"`/turniej format numer:{self.tournament_id}`", inline=False)
         for item in tuple(self.children):
             if isinstance(item, MatchSelect) or isinstance(item, discord.ui.Button) and item.url is not None:
                 self.remove_item(item)
@@ -188,9 +204,14 @@ class TournamentAdminView(SafeView):
         if selected:
             name = f"{participant(selected, 'a', names)} – {participant(selected, 'b', names)}"
             term = f"<t:{selected['scheduled_at']}:F>" if selected["scheduled_at"] else "Bez terminu"
-            embed.add_field(name=f"Mecz #{self.selected}", value=f"{safe_name(name, 92)}\n{term}", inline=False)
+            embed.add_field(name=f"Mecz #{self.selected} · BO{match_best_of(tournament, selected)}",
+                            value=f"{safe_name(name, 92)}\n{term}", inline=False)
+            if selected["status"] == "ready":
+                a_ready, b_ready = self.cog.readiness.confirmed(self.selected)
+                embed.add_field(name="Gotowość kapitanów", value=f"A {'✅' if a_ready else '⏳'} · B {'✅' if b_ready else '⏳'}")
         if active:
-            active_text = (f"[Otwórz mecz #{active['id']}]({link(tournament, active['message_id'])})"
+            channel_id = self.cog.lobby.channel_id(tournament, active)
+            active_text = (f"[Otwórz mecz #{active['id']}]({link(tournament, active['message_id'], channel_id=channel_id)})"
                            if active["message_id"] else "Bot publikuje panel.")
             embed.add_field(name="🎮 Aktualny mecz", value=active_text, inline=False)
         if tournament["bracket_message_id"]:
@@ -208,13 +229,13 @@ class TournamentAdminView(SafeView):
         await self.update(interaction, "Zapisy zakończone. Drabinka jest gotowa." if published else
                           "Drabinka została zapisana. Bot ponowi publikację.")
 
-    @discord.ui.button(label="Rozpocznij mecz", emoji="▶️", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Otwórz gotowość", emoji="▶️", style=discord.ButtonStyle.success, row=2)
     async def start_match(self, interaction, button):
         if self.selected is None:
             raise UserError("Najpierw wybierz gotowy mecz.")
         await interaction.response.defer()
-        await self.cog.start_match(self.guild_id, self.tournament_id, self.selected)
-        await self.update(interaction)
+        result = await self.cog.start_match(self.guild_id, self.tournament_id, self.selected)
+        await self.update(interaction, "Ruszył mecz." if result else "Bot czeka na potwierdzenie obu kapitanów.")
 
     @discord.ui.button(label="Zmień termin", emoji="🗓️", row=2)
     async def edit_time(self, interaction, button):
