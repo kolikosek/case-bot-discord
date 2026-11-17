@@ -53,6 +53,10 @@ class TournamentBracket:
     def __init__(self, db):
         self.db = db
         migrate(db, "tournament_bracket", 1, SCHEMA)
+        migrate(db, "tournament_bracket", 2, """
+            ALTER TABLE tournament_matches ADD COLUMN round_scores_json TEXT NOT NULL DEFAULT '{}';
+            UPDATE tournament_matches SET dirty=1, revision=revision+1 WHERE status IN ('veto','live');
+        """)
 
     def get(self, tournament_id, match_id):
         match = self.db.execute(

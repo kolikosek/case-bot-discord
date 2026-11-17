@@ -4,11 +4,11 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from commands.tournament_bracket import TournamentBracket
+from commands.tournament_bracket import SCHEMA, TournamentBracket
 from commands.tournament_match import TournamentMatches, match_card, match_view
 from commands.tournament_store import TournamentStore
 from commands.tournament_teams import TournamentTeams
-from utils.common import UserError
+from utils.common import UserError, migrate
 from utils.config import open_database
 
 
@@ -59,12 +59,22 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
         revision = self.row()["revision"]
         with self.assertRaisesRegex(UserError, "strony A"):
             self.move(second, "map", "Ancient")
-        self.move(first, "map", "Ancient")
+        with self.assertRaisesRegex(UserError, "strony A"):
+            self.move(second, "map", "Ancient", is_admin=True)
+        with self.assertRaisesRegex(UserError, "nie może grać"):
+            self.move(second, "map-admin", "Ancient", is_admin=True)
+        with self.assertRaisesRegex(UserError, "administratora"):
+            self.move(99, "map-admin", "Ancient")
+        self.assertEqual(self.row()["revision"], revision)
+        self.move(first, "map", "Ancient", is_admin=True)
         with self.assertRaisesRegex(UserError, "zaktualizowana"):
             self.move(99, "map", "Nuke", is_admin=True, revision=revision)
-        self.move(99, "map", "Nuke", is_admin=True)
+        with self.assertRaisesRegex(UserError, "strony B"):
+            self.move(99, "map", "Nuke", is_admin=True)
+        self.move(99, "map-admin", "Nuke", is_admin=True)
+        self.assertTrue(json.loads(self.row()["veto_json"])[-1]["replacement"])
         self.move(first, "map", "Dust II")
-        self.move(second, "map", "Inferno")
+        self.move(second, "map", "Inferno", is_admin=True)
         self.assertEqual(json.loads(self.row()["maps_json"]), ["Dust II", "Inferno", "Mirage"])
         self.runtime = TournamentMatches(self.cog)
         with self.assertRaisesRegex(UserError, "administrator"):
@@ -101,3 +111,58 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row()["message_id"], 22)
         self.assertEqual(self.row()["dirty"], 0)
         self.assertEqual(len(channel.send.await_args.kwargs["view"].children[0].options), 5)
+
+    async def test_round_score_updates_current_map_and_survives_reload_and_undo(self):
+        self.runtime.begin(1, self.tournament_id, self.match_id)
+        with self.db:
+            self.db.execute("""UPDATE tournament_matches SET message_id=20, status='live',
+                maps_json='["Ancient","Mirage","Nuke"]' WHERE id=?""", (self.match_id,))
+        event = self.store.by_id(self.tournament_id)
+        with self.assertRaisesRegex(UserError, "administrator"):
+            self.move(101, "round_a")
+        self.move(99, "round_a", is_admin=True)
+        self.move(99, "round_b", is_admin=True)
+        revision = self.row()["revision"]
+        admin_interaction = self.interaction(99, is_admin=True)
+        admin_interaction.response = SimpleNamespace(send_modal=AsyncMock())
+        await self.runtime.open_round_score(admin_interaction, self.tournament_id, self.match_id, revision)
+        modal = admin_interaction.response.send_modal.await_args.args[0]
+        self.assertEqual([field.default for field in modal.scores], ["1", "1"])
+        with self.assertRaisesRegex(UserError, "popraw wynik"):
+            self.move(99, "a", is_admin=True)
+        modal.scores[0]._value, modal.scores[1]._value = "13", "8"
+        with patch("commands.tournament_match.defer", new_callable=AsyncMock), \
+             patch("commands.tournament_match.reply", new_callable=AsyncMock), \
+             patch.object(self.runtime, "publish", return_value=True):
+            await modal.on_submit(admin_interaction)
+        self.runtime = TournamentMatches(self.cog)
+        match = self.row()
+        self.assertIn("13 : 8", match_card(event, match, self.runtime.teams(match)).fields[3].value)
+        self.assertEqual((match["score_a"], match["score_b"]), (0, 0))
+        with self.assertRaisesRegex(UserError, "zaktualizowana"):
+            self.move(99, "round_set", (13, 9), is_admin=True, revision=revision)
+
+        self.move(99, "a", is_admin=True)
+        match = self.row()
+        self.assertEqual((match["score_a"], match["score_b"]), (1, 0))
+        fields = match_card(event, match, self.runtime.teams(match)).fields
+        self.assertIn("0 : 0", fields[3].value)
+        self.assertIn("13 : 8", fields[4].value)
+        self.move(99, "undo", is_admin=True)
+        self.assertEqual(json.loads(self.row()["round_scores_json"]), {"0": [13, 8]})
+
+    async def test_migration_marks_active_card_for_refresh_and_keeps_old_series(self):
+        db = open_database(":memory:")
+        self.addCleanup(db.close)
+        store = TournamentStore(db)
+        TournamentTeams(SimpleNamespace(db=db))
+        migrate(db, "tournament_bracket", 1, SCHEMA)
+        now = store.now()
+        tournament = store.create(1, 10, 99, "Stary puchar", 1, 3, now + 300, now + 120, 4, 300, True)
+        with db:
+            match_id = db.execute("""INSERT INTO tournament_matches
+                (tournament_id,round_no,slot,status,results_json,score_a,revision)
+                VALUES (?,1,1,'live','[0]',1,4)""", (tournament["id"],)).lastrowid
+        match = TournamentBracket(db).get(tournament["id"], match_id)
+        self.assertEqual((match["dirty"], match["revision"], match["score_a"]), (1, 5, 1))
+        self.assertEqual((json.loads(match["results_json"]), json.loads(match["round_scores_json"])), ([0], {}))

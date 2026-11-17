@@ -8,13 +8,14 @@ from weakref import WeakValueDictionary
 
 import discord
 
-from utils.common import UserError, admin, defer, log_error, rate_check, reply, report_error
+from utils.common import SafeModal, UserError, admin, defer, log_error, rate_check, reply, report_error
 from utils.style import SUCCESS, WARNING, card
 
 
 LOG = logging.getLogger("discordbot.tournaments.matches")
 ACTIVE = ("veto", "live")
 SIDES = ("A", "B")
+MAX_ROUNDS = 99
 NO_MENTIONS = discord.AllowedMentions.none()
 HTTP_ERRORS = (discord.HTTPException, OSError, TimeoutError)
 
@@ -38,13 +39,16 @@ async def route(interaction, tournament_id, match_id, revision, action, value=No
         cog = interaction.client.get_cog("Tournaments")
         if cog is None:
             raise UserError("Panel turnieju jest chwilowo niedostępny.")
-        await cog.match.handle(interaction, tournament_id, match_id, revision, action, value)
+        if action == "round_set":
+            await cog.match.open_round_score(interaction, tournament_id, match_id, revision)
+        else:
+            await cog.match.handle(interaction, tournament_id, match_id, revision, action, value)
     except Exception as error:
         await report_error(interaction, error)
 
 
 class MatchButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r"tmatch:([0-9]{1,19}):([0-9]{1,19}):([0-9]{1,19}):(a|b|undo|finish)"):
+                  template=r"tmatch:([0-9]{1,19}):([0-9]{1,19}):([0-9]{1,19}):(a|b|undo|finish|round_(?:a|b|set))"):
     def __init__(self, item, tournament_id, match_id, revision, action):
         super().__init__(item)
         self.args = (tournament_id, match_id, revision, action)
@@ -57,19 +61,40 @@ class MatchButton(discord.ui.DynamicItem[discord.ui.Button],
         await route(interaction, *self.args)
 
 
+class RoundScoreModal(SafeModal, title="Wynik rund na aktualnej mapie"):
+    def __init__(self, runtime, interaction, match, current):
+        super().__init__(timeout=180)
+        self.runtime, self.owner_id = runtime, interaction.user.id
+        self.args = (match["tournament_id"], match["id"], match["revision"], "round_set")
+        self.scores = [
+            discord.ui.TextInput(label=f"Rundy wygrane przez {side}", default=str(score), min_length=1, max_length=2)
+            for side, score in zip(SIDES, current, strict=True)
+        ]
+        for field in self.scores:
+            self.add_item(field)
+
+    async def on_submit(self, interaction):
+        if interaction.user.id != self.owner_id:
+            raise UserError("Otwórz własny formularz wyniku na karcie meczu.")
+        values = [field.value.strip() for field in self.scores]
+        if any(not (value.isascii() and value.isdecimal() and 1 <= len(value) <= 2) for value in values):
+            raise UserError(f"Wpisz liczbę rund od 0 do {MAX_ROUNDS} dla każdej strony.")
+        await self.runtime.handle(interaction, *self.args, tuple(map(int, values)))
+
+
 class MatchSelect(discord.ui.DynamicItem[discord.ui.Select],
-                  template=r"tmatch:([0-9]{1,19}):([0-9]{1,19}):([0-9]{1,19}):map"):
-    def __init__(self, item, tournament_id, match_id, revision):
+                  template=r"tmatch:([0-9]{1,19}):([0-9]{1,19}):([0-9]{1,19}):(map|map-admin)"):
+    def __init__(self, item, tournament_id, match_id, revision, action):
         super().__init__(item)
-        self.args = (tournament_id, match_id, revision)
+        self.args = (tournament_id, match_id, revision, action)
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(item, int(match[1]), int(match[2]), int(match[3]))
+        return cls(item, int(match[1]), int(match[2]), int(match[3]), match[4])
 
     async def callback(self, interaction):
         if self.item.values:
-            await route(interaction, *self.args, "map", self.item.values[0])
+            await route(interaction, *self.args, self.item.values[0])
 
 
 def map_phase(match, best_of):
@@ -77,14 +102,14 @@ def map_phase(match, best_of):
     return ("ban" if len(remaining) > best_of else "pick"), remaining
 
 
-def map_change(match, best_of, selected, actor_id):
+def map_change(match, best_of, selected, actor_id, *, replacement=False):
     phase, remaining = map_phase(match, best_of)
     if selected not in remaining:
         raise UserError("Tej mapy nie ma już w puli. Wybierz z aktualnej karty.")
     side = match["next_side"]
     remaining.remove(selected)
     maps, history = json.loads(match["maps_json"]), json.loads(match["veto_json"])
-    history.append({"phase": phase, "side": side, "map": selected, "actor": actor_id})
+    history.append({"phase": phase, "side": side, "map": selected, "actor": actor_id, "replacement": replacement})
     if phase == "pick":
         maps.append(selected)
     if len(remaining) == 1:
@@ -97,6 +122,7 @@ def match_card(tournament, match, teams):
     best_of = tournament["best_of"]
     maps = json.loads(match["maps_json"])
     results = json.loads(match["results_json"])
+    round_scores = json.loads(match["round_scores_json"])
     target = best_of // 2 + 1
     clinched = max(match["score_a"], match["score_b"]) >= target
     embed = card("Turnieje", title=f"⚔️ Mecz #{match['id']} · BO{best_of}",
@@ -115,7 +141,7 @@ def match_card(tournament, match, teams):
         for offset in range(0, len(pool), 1000):
             embed.add_field(name="Dostępne mapy" if offset == 0 else "Dostępne mapy (cd.)",
                             value=pool[offset:offset + 1000], inline=False)
-        embed.set_footer(text=f"{match_ref(tournament['id'], match['id'])} • ruch kapitana lub administratora")
+        embed.set_footer(text=f"{match_ref(tournament['id'], match['id'])} • ruch wskazanego kapitana")
     elif match["status"] == "finished":
         winner = next(team for team in teams if team["id"] == match["winner_id"])
         embed.add_field(name="🏆 Wygrana drużyna", value=clean(winner["name"]), inline=False)
@@ -123,7 +149,9 @@ def match_card(tournament, match, teams):
         embed.add_field(name="📝 Wynik do potwierdzenia", value="Administrator może zatwierdzić wynik lub cofnąć ostatnią mapę.",
                         inline=False)
     elif maps:
-        embed.add_field(name="🎮 Aktualna mapa", value=f"**{clean(maps[len(results)])}**", inline=False)
+        left, right = round_scores.get(str(len(results)), (0, 0))
+        embed.add_field(name=f"🎮 {clean(maps[len(results)])} · wynik rund",
+                        value=f"🔵 A **{left} : {right}** B 🔴", inline=False)
 
     if maps:
         series = []
@@ -136,11 +164,14 @@ def match_card(tournament, match, teams):
                 result = "Nierozegrana"
             else:
                 result = "Oczekuje"
-            series.append(f"`{index + 1}.` **{clean(name)}** · {result}")
+            rounds = round_scores.get(str(index))
+            spread = f" · rundy **{rounds[0]} : {rounds[1]}**" if rounds is not None and index < len(results) else ""
+            series.append(f"`{index + 1}.` **{clean(name)}** · {result}{spread}")
         embed.add_field(name="Kolejność map", value="\n".join(series), inline=False)
     history = json.loads(match["veto_json"])
     if history:
         lines = [f"{'⛔ Ban' if move['phase'] == 'ban' else '✅ Wybór'} {SIDES[move['side']]} · {clean(move['map'])}"
+                 + (" · Zastępstwo sędziego" if move.get("replacement") else "")
                  for move in history[-8:]]
         if len(history) > len(lines):
             lines.insert(0, f"*Ostatnie {len(lines)} z {len(history)} ruchów*")
@@ -156,14 +187,27 @@ def match_view(tournament, match):
     view = discord.ui.View(timeout=None)
     if status == "veto":
         phase, remaining = map_phase(match, tournament["best_of"])
+        side = SIDES[match["next_side"]]
         view.add_item(discord.ui.Select(
             custom_id=match_controls_id(match, "map"),
-            placeholder="Zbanuj mapę" if phase == "ban" else "Ustaw kolejną mapę",
+            placeholder=f"Kapitan {side} · {'Zbanuj mapę' if phase == 'ban' else 'Wybierz mapę'}",
+            options=[discord.SelectOption(label=name, value=name) for name in remaining],
+        ))
+        view.add_item(discord.ui.Select(
+            custom_id=match_controls_id(match, "map-admin"),
+            placeholder=f"Sędzia · Zastąp kapitana {side}",
             options=[discord.SelectOption(label=name, value=name) for name in remaining],
         ))
     elif status == "live":
         scored = match["score_a"] + match["score_b"] > 0
         clinched = max(match["score_a"], match["score_b"]) >= tournament["best_of"] // 2 + 1
+        for action, label, emoji, style in (
+            ("round_a", "+1 runda A", "🔵", discord.ButtonStyle.primary),
+            ("round_b", "+1 runda B", "🔴", discord.ButtonStyle.danger),
+            ("round_set", "Ustaw wynik rund", "✏️", discord.ButtonStyle.secondary),
+        ):
+            view.add_item(discord.ui.Button(label=label, emoji=emoji, style=style, disabled=clinched,
+                                           custom_id=match_controls_id(match, action), row=0))
         for action, label, emoji, style, disabled in (
             ("a", "A wygrywa mapę", "🔵", discord.ButtonStyle.primary, clinched),
             ("b", "B wygrywa mapę", "🔴", discord.ButtonStyle.danger, clinched),
@@ -171,7 +215,7 @@ def match_view(tournament, match):
             ("finish", "Zatwierdź wynik", "🏁", discord.ButtonStyle.success, not clinched),
         ):
             view.add_item(discord.ui.Button(label=label, emoji=emoji, style=style, disabled=disabled,
-                                           custom_id=match_controls_id(match, action)))
+                                           custom_id=match_controls_id(match, action), row=1))
     else:
         return None
     # Dispatch is registered once via DynamicItem, independent of this message.
@@ -292,36 +336,54 @@ class TournamentMatches:
                 self.db.execute("UPDATE tournaments SET dirty=1, revision=revision+1 WHERE id=?", (tournament["id"],))
         return True
 
+    def current(self, interaction, tournament_id, match_id, revision):
+        if interaction.guild_id is None or interaction.message is None or interaction.user.bot:
+            raise UserError("Otwórz panel meczu na serwerze.")
+        tournament = self.cog.store.get(interaction.guild_id, tournament_id)
+        match = self.cog.bracket.get(tournament_id, match_id)
+        if tournament["channel_id"] != interaction.channel_id or match["message_id"] != interaction.message.id:
+            raise UserError("Użyj przycisków na aktualnej karcie meczu.")
+        if tournament["status"] != "running" or match["status"] not in ACTIVE:
+            raise UserError("Ten mecz nie jest aktywny.")
+        if match["revision"] != revision:
+            raise UserError("Karta meczu została zaktualizowana. Kliknij ponownie na najnowszej karcie.")
+        return tournament, match
+
     def action(self, interaction, tournament_id, match_id, revision, action, value):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            tournament = self.cog.store.get(interaction.guild_id, tournament_id)
-            match = self.cog.bracket.get(tournament_id, match_id)
-            if (tournament["channel_id"] != interaction.channel_id
-                    or match["message_id"] != interaction.message.id):
-                raise UserError("Użyj przycisków na aktualnej karcie meczu.")
-            if tournament["status"] != "running" or match["status"] not in ACTIVE:
-                raise UserError("Ten mecz nie jest aktywny.")
-            if match["revision"] != revision:
-                raise UserError("Karta meczu została zaktualizowana. Kliknij ponownie na najnowszej karcie.")
+            tournament, match = self.current(interaction, tournament_id, match_id, revision)
             teams = self.teams(match)
-            if action == "map":
-                detail = self.veto(interaction, tournament, match, teams, value)
+            if action in {"map", "map-admin"}:
+                detail = self.veto(interaction, tournament, match, teams, value, replacement=action == "map-admin")
             elif action in {"a", "b", "undo", "finish"}:
                 detail = self.score(interaction, tournament, match, teams, action)
+            elif action in {"round_a", "round_b", "round_set"}:
+                detail = self.update_round_score(interaction, tournament, match, action, value)
             else:
                 raise UserError("Ta akcja meczu jest niedostępna.")
             self.db.execute("UPDATE tournament_matches SET revision=revision+1, dirty=1 WHERE id=?", (match_id,))
             self.db.execute("UPDATE tournaments SET dirty=1, revision=revision+1 WHERE id=?", (tournament_id,))
         return detail
 
-    def veto(self, interaction, tournament, match, teams, value):
+    def veto(self, interaction, tournament, match, teams, value, *, replacement):
         if match["status"] != "veto":
             raise UserError("Wybór map jest już zakończony.")
-        captain_id = teams[match["next_side"]]["captain_id"]
-        if interaction.user.id != captain_id and not admin(interaction):
+        user_id = interaction.user.id
+        if replacement:
+            if not admin(interaction):
+                raise UserError("Zastępstwo kapitana jest dostępne dla administratora.")
+            participant = self.db.execute(
+                """SELECT 1 FROM tournament_team_members
+                   WHERE tournament_id=? AND user_id=? AND team_id IN (?,?)""",
+                (match["tournament_id"], user_id, match["team_a_id"], match["team_b_id"]),
+            ).fetchone()
+            if participant:
+                raise UserError("Sędzia zastępujący kapitana nie może grać w tym meczu.")
+        elif user_id != teams[match["next_side"]]["captain_id"]:
             raise UserError(f"Teraz wybiera kapitan strony {SIDES[match['next_side']]}.")
-        maps, remaining, history, next_side = map_change(match, tournament["best_of"], value, interaction.user.id)
+        maps, remaining, history, next_side = map_change(match, tournament["best_of"], value, user_id,
+                                                         replacement=replacement)
         self.db.execute("""UPDATE tournament_matches SET maps_json=?, remaining_maps_json=?, veto_json=?,
                         next_side=?, status=? WHERE id=?""",
                         (json.dumps(maps, ensure_ascii=False), json.dumps(remaining, ensure_ascii=False),
@@ -329,13 +391,47 @@ class TournamentMatches:
         notice = f"⛔ Zbanowano **{clean(value)}**." if history[-1]["phase"] == "ban" else f"✅ Wybrano **{clean(value)}**."
         return f"{notice} Kolejność map jest gotowa." if not remaining else notice
 
-    def score(self, interaction, tournament, match, teams, action):
+    @staticmethod
+    def check_scoring(interaction, match):
         if not admin(interaction):
             raise UserError("Wyniki wpisuje administrator serwera.")
         if match["status"] != "live":
             raise UserError("Najpierw zakończ wybór map.")
-        best_of = tournament["best_of"]
-        target = best_of // 2 + 1
+
+    def rounds_for_current_map(self, interaction, tournament, match):
+        self.check_scoring(interaction, match)
+        if max(match["score_a"], match["score_b"]) >= tournament["best_of"] // 2 + 1:
+            raise UserError("Seria jest rozstrzygnięta. Cofnij ostatnią mapę, aby poprawić rundy.")
+        index = len(json.loads(match["results_json"]))
+        scores = json.loads(match["round_scores_json"])
+        return index, scores, list(scores.get(str(index), (0, 0)))
+
+    async def open_round_score(self, interaction, tournament_id, match_id, revision):
+        tournament, match = self.current(interaction, tournament_id, match_id, revision)
+        _, _, score = self.rounds_for_current_map(interaction, tournament, match)
+        await interaction.response.send_modal(RoundScoreModal(self, interaction, match, score))
+
+    def update_round_score(self, interaction, tournament, match, action, value):
+        index, scores, current = self.rounds_for_current_map(interaction, tournament, match)
+        if action == "round_set":
+            left, right = value
+        else:
+            current[0 if action == "round_a" else 1] += 1
+            left, right = current
+        if not (0 <= left <= MAX_ROUNDS and 0 <= right <= MAX_ROUNDS):
+            raise UserError(f"Wynik rund musi mieścić się w zakresie od 0 do {MAX_ROUNDS} dla każdej strony.")
+        if left or right:
+            scores[str(index)] = [left, right]
+        else:
+            scores.pop(str(index), None)
+        self.db.execute("UPDATE tournament_matches SET round_scores_json=? WHERE id=?",
+                        (json.dumps(scores), match["id"]))
+        name = json.loads(match["maps_json"])[index]
+        return f"🎮 **{clean(name)}** · **{left} : {right}** w rundach."
+
+    def score(self, interaction, tournament, match, teams, action):
+        self.check_scoring(interaction, match)
+        target = tournament["best_of"] // 2 + 1
         clinched = max(match["score_a"], match["score_b"]) >= target
         if action == "finish":
             if not clinched:
@@ -357,6 +453,9 @@ class TournamentMatches:
             if clinched:
                 raise UserError("Seria jest rozstrzygnięta. Zatwierdź wynik lub cofnij ostatnią mapę.")
             side = 0 if action == "a" else 1
+            rounds = json.loads(match["round_scores_json"]).get(str(len(results)))
+            if rounds and rounds[side] <= rounds[1 - side]:
+                raise UserError("Zapisane rundy nie wskazują tej drużyny jako zwycięzcy. Najpierw popraw wynik rund.")
             notice = f"✅ **{clean(maps[len(results)])}** — wygrywa strona **{SIDES[side]}**."
             results.append(side)
         self.db.execute("UPDATE tournament_matches SET results_json=?, score_a=?, score_b=? WHERE id=?",
