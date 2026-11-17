@@ -299,6 +299,11 @@ class Tickets(commands.Cog):
                     if getattr(getattr(channel, "guild", None), "id", None) != guild.id:
                         continue
                     message = await channel.fetch_message(row["message_id"])
+                    if len(message.components) == 1 and isinstance(message.components[0], discord.ActionRow):
+                        children = message.components[0].children
+                        if (len(children) == 1 and isinstance(children[0], discord.Button)
+                                and children[0].custom_id == "ticket:new" and not children[0].disabled):
+                            continue
                     await message.edit(view=TicketPanel(self, categories))
             except discord.NotFound:
                 with self.bot.db:

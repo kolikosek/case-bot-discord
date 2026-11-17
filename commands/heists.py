@@ -9,7 +9,7 @@ from discord.ext import commands
 
 from utils.common import UserError, defer, log_error, reply, require_module
 from utils.style import ACCENT, DANGER, SUCCESS, WARNING
-from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames
+from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames, progress_bar
 from .game_ui import OwnedView, action_embed, coins
 from .heist_catalog import PUZZLE_NAMES
 from .heist_store import HeistStore, LOCATIONS
@@ -17,14 +17,14 @@ from .heist_store import HeistStore, LOCATIONS
 
 LOG = logging.getLogger("discordbot.heists")
 STAGE_STYLE = {
-    "symbol": ("🔎 Odsłonięto znak", 0x16A085),
-    "odd": ("🔦 Uruchomiono skaner", 0x3498DB),
-    "sequence": ("💡 Światła zapalają się po kolei", 0x9B59B6),
-    "number": ("🔢 Zamek czeka na kod", 0x4263EB),
-    "wires": ("⚡ Panel sygnałów jest gotowy", 0xE67E22),
-    "order": ("🗂️ Karty pojawiają się na planszy", 0x17806D),
-    "cipher": ("📟 Odczytano klucz szyfru", 0xC06BDC),
-    "grid": ("🗺️ Wyświetlono mapę", 0x2471A3),
+    "symbol": ("🔎", 0x16A085),
+    "odd": ("🔦", 0x3498DB),
+    "sequence": ("💡", 0x9B59B6),
+    "number": ("🔢", 0x4263EB),
+    "wires": ("⚡", 0xE67E22),
+    "order": ("🗂️", 0x17806D),
+    "cipher": ("📟", 0xC06BDC),
+    "grid": ("🗺️", 0x2471A3),
 }
 OUTCOMES = {
     "success": ("✅ Napad udany", "Zadanie wykonane. Nagroda trafiła do portfela.", SUCCESS),
@@ -75,15 +75,16 @@ def menu_embed(overview, result=None, *, selected=None):
 
 def stage_progress(result):
     passed, total = result["stage"], result["total_stages"]
-    return f"{'🟩' * passed}🟦{'⬛' * (total - passed - 1)}  **Etap {passed + 1}/{total}**"
+    return f"**Etap {passed + 1}/{total}** · {progress_bar(passed, total, width=total)}"
 
 
 def round_embed(result):
     location = LOCATIONS[result["location"]]
-    _, colour = STAGE_STYLE[result["kind"]]
+    icon, colour = STAGE_STYLE[result["kind"]]
     remaining = max(0, math.ceil(result["expires_at"] - time.time()))
-    embed = action_embed("Napady", f"{location['emoji']} {location['name']} · {result['puzzle_name']}",
-                         f"{stage_progress(result)}\n\n{result['prompt']}", colour=WARNING if remaining <= 10 else colour)
+    embed = action_embed("Napady", f"{icon} {result['puzzle_name']}",
+                         f"**{location['name']}** · {stage_progress(result)}\n\n{result['prompt']}",
+                         colour=WARNING if remaining <= 10 else colour)
     embed.add_field(name="⏳ Czas przy wyświetleniu", value=f"**{remaining} s**\nKoniec <t:{math.ceil(result['expires_at'])}:R>")
     embed.add_field(name="🧩 Ruch w minigrze", value=f"{result['stage_step'] + 1}/{result['stage_steps']}")
     embed.add_field(name="🏅 Wypłata za sukces", value=coins(result["payout"]))
@@ -91,23 +92,31 @@ def round_embed(result):
     return embed
 
 
-def heist_frames(result, *, reveal=False):
+def heist_frames(result, *, reveal=False, remaining=None):
     if result["status"] == "active":
-        if not reveal or result["stage_step"] > 0:
+        preview = result["preview"]
+        # Puzzles without a memory step can be played as soon as they are shown.
+        if not reveal or result["stage_step"] > 0 or not preview:
             return []
-        title, colour = STAGE_STYLE[result["kind"]]
-        description = f"{stage_progress(result)}\n\n**{result['puzzle_name']}**"
-        if result["preview"]:
-            preview = "  →  ".join(result["preview"])
-            return [AnimationFrame(section="Napady", title="👁️ Zapamiętaj", description=f"{description}\n\n## {preview}",
-                                   colour=colour, duration=1.9)]
-        return [AnimationFrame(section="Napady", title=title, description=description, colour=colour)]
+        _, colour = STAGE_STYLE[result["kind"]]
+        sequence = "\n".join(f"**{index}.** {symbol}" for index, symbol in enumerate(preview, 1))
+        instruction = "Zapamiętaj kolejność znaków." if len(preview) > 1 else "Zapamiętaj ten znak."
+        duration = 0.8 if remaining is not None and remaining < 4 else 1.9
+        frame = AnimationFrame(section="Napady", title="👁️ Podgląd znaków",
+                               description=f"{stage_progress(result)}\n{instruction}\n\n{sequence}",
+                               colour=colour, duration=duration)
+        frame.set_footer(text="Za chwilę znaki znikną i pojawią się przyciski odpowiedzi.")
+        return [frame]
     status = result["status"]
     if status == "success":
-        return [AnimationFrame(section="Napady", title="🔓 Zabezpieczenie odblokowane", description="Ostatni krok zaliczony.", colour=SUCCESS),
-                AnimationFrame(section="Napady", title="💰 Nagroda znaleziona", description="Wracasz do portfela.", colour=SUCCESS)]
+        total = result["total_stages"]
+        return [AnimationFrame(section="Napady", title="🔓 Wszystkie etapy zaliczone",
+                               description=f"{progress_bar(total, total, width=total)}\nŁup **{coins(result['reward'])}**",
+                               colour=SUCCESS, duration=1.1)]
     if status == "failed":
-        return [AnimationFrame(section="Napady", title="🚨 Alarm", description="Na planszy zapala się czerwone światło.", colour=DANGER)]
+        return [AnimationFrame(section="Napady", title="🚨 Włącza się alarm",
+                               description=f"{stage_progress(result)}\nBłędna odpowiedź kończy próbę.",
+                               colour=DANGER)]
     return []
 
 
@@ -244,9 +253,11 @@ class Heists(commands.Cog):
 
     async def present(self, interaction, key, result, *, reveal=False, selected=None):
         if result is not None:
-            frames = heist_frames(result, reveal=reveal)
-            # Active transitions use a small part of the shared clock, even if an edit stalls.
-            budget = min(3.0, result["expires_at"] - time.time() - 0.5) if result["status"] == "active" else 6.0
+            active = result["status"] == "active"
+            remaining = result["expires_at"] - time.time() if active else None
+            frames = heist_frames(result, reveal=reveal, remaining=remaining)
+            # Allow time for the edit that makes the puzzle playable.
+            budget = min(3.0, remaining - 1.5) if active else 3.0
             if frames and budget > 0:
                 try:
                     async with asyncio.timeout(budget):

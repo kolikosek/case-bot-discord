@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from commands.game_store import GameStore, MAX_BALANCE
+from commands.game_ui import coins
+from commands.workshop import result_embed, workshop_frames
 from commands.workshop_store import WorkshopStore
 from utils.common import UserError
 from utils.config import open_database
@@ -33,6 +35,11 @@ class WorkshopTests(unittest.TestCase):
         with draw(0):
             result = self.store.execute(1, 10, preview, "contract")
         self.assertEqual(result["item"]["value"], preview["pool"][0]["value"])
+        deposit, pool, sealed = workshop_frames(result)
+        self.assertIn(coins(preview["value"]), deposit.description)
+        self.assertIn(coins(preview["pool"][-1]["value"]), pool.description)
+        self.assertNotIn(result["item"]["name"], sealed.description)
+        self.assertIn("Warsztat", result_embed(result).author.name)
         self.assertGreater(result["item"]["id"], self.items[-1]["id"])
         self.assertEqual(self.core.inventory(1, 10)["total"], 6)
         self.assertEqual(self.core.stats(1, 10)["sold_items"], 0)
@@ -50,6 +57,12 @@ class WorkshopTests(unittest.TestCase):
                 result = self.store.execute(1, 10, preview, f"upgrade-{item['id']}")
             self.assertEqual(result["success"], success)
             self.assertEqual(result["item"]["value"] if success else result["item"], item["value"] * 2 if success else None)
+            frames = workshop_frames(result)
+            self.assertEqual(frames, workshop_frames(dict(result, success=not success, item=None)))
+            self.assertIn(coins(preview["target_value"]), frames[1].description)
+            self.assertIn("45,00%", frames[1].description)
+            total = next(field for field in result_embed(result).fields if "Zmiana wartości" in field.name)
+            self.assertEqual(total.value, f"**{'+' if success else '−'}{coins(item['value'])}**")
             with self.assertRaises(UserError):
                 self.core.sell(1, 10, item["id"], f"sell-{item['id']}")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM workshop_consumed").fetchone()[0], 2)

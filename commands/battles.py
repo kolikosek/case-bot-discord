@@ -388,13 +388,14 @@ class Battles(commands.Cog):
                     if channel is None:
                         return
                     frames = battle_animation_frames(battle)
-                    if message is None:
+                    first_frame_shown = message is None
+                    if first_frame_shown:
                         async with asyncio.timeout(8):
                             message = await channel.send(embed=frames[0], view=None, allowed_mentions=NO_MENTIONS)
                         # This is not the final publication. A crash must retain
                         # dirty=1 so startup recovery replaces the animation.
                         self.store.bind_message(battle["guild_id"], battle_id, channel.id, message.id, revision=-1)
-                    await animate_frames(message.edit, frames)
+                    await animate_frames(message.edit, frames, first_frame_shown=first_frame_shown)
                 except (discord.HTTPException, OSError, TimeoutError, aiohttp.ClientError) as error:
                     log_error(LOG, "Przerwano prezentację rund bitwy", error)
         finally:

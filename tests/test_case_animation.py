@@ -49,6 +49,15 @@ class FrameAnimationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, "\n".join(logs.output))
         self.assertIn("OSError", "\n".join(logs.output))
 
+    async def test_identical_frames_keep_their_display_time_without_extra_edits(self):
+        first, second = discord.Embed(title="Start"), discord.Embed(title="Wynik")
+        edit = AsyncMock()
+        with patch("commands.game_animation.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            self.assertTrue(await animate_frames(edit, [first, first.copy(), second], first_frame_shown=True))
+        edit.assert_awaited_once()
+        self.assertIs(edit.call_args.kwargs["embed"], second)
+        self.assertEqual(sleep.await_count, 3)
+
     async def test_cancellation_does_not_get_swallowed_as_network_error(self):
         started = asyncio.Event()
 

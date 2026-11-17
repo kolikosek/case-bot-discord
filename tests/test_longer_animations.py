@@ -66,6 +66,9 @@ class LongerOpeningTests(unittest.TestCase):
             self.assertIn("FN", detail)
             self.assertIn(coins(best["value"]), detail)
             self.assertIn("StatTrak", detail)
+        balance = sum(item["value"] for item in result["items"]) - result["cost"]
+        summary = next(field.value for field in frames[-1].fields if "bilans" in field.name)
+        self.assertIn(f"+{coins(balance)}", summary)
 
 
 class LongerBattleTests(unittest.TestCase):

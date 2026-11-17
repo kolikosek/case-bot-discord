@@ -70,6 +70,12 @@ class JackpotTests(unittest.TestCase):
             frames = battle_animation_frames(finished)
             self.assertIn(first[0]["percent"], str(frames[5].to_dict()))
             self.assertIn(f"Drużyna {result['winning_team']}", frames[-1].description)
+            self.assertIn(f"bilet **{result['jackpot']['ticket']}**", frames[-1].description)
+            for frame in frames[-3:]:
+                pointer = int(frame.description.rsplit("**", 2)[1])
+                expected_team = next(entry["team"] for entry in final
+                                     if entry["range_start"] <= pointer < entry["range_end"])
+                self.assertIn(f"D{expected_team} ◂**", frame.description)
             self.assertIn("Finałowe losowanie", str(battle_embed(finished).to_dict()))
 
     def test_all_formats_bots_keep_same_pool_and_exact_equalization(self):

@@ -1,4 +1,4 @@
-"""Small, rate-friendly message animations shared by cases and battles."""
+"""Shared presentation and pacing for Discord game animations."""
 import asyncio
 from itertools import islice
 import logging
@@ -15,6 +15,11 @@ MAX_FRAME_DELAY = 3.0
 MAX_FRAMES = 64
 FRAME_EDIT_TIMEOUT = 8
 NETWORK_ERRORS = (discord.HTTPException, OSError, TimeoutError, aiohttp.ClientError)
+
+
+def progress_bar(current: int, total: int, *, width: int = 8) -> str:
+    filled = min(width, max(0, current * width // total)) if total > 0 else 0
+    return "▰" * filled + "▱" * (width - filled)
 
 
 class AnimationFrame(discord.Embed):
@@ -50,19 +55,25 @@ def animation_duration(frames, *, delay=MIN_FRAME_DELAY):
     return sum(frame_delay(frame, delay) for frame in islice(frames, MAX_FRAMES))
 
 
-async def animate_frames(edit, frames, *, delay=MIN_FRAME_DELAY):
+async def animate_frames(edit, frames, *, delay=MIN_FRAME_DELAY, first_frame_shown=False):
     """Show cosmetic frames; the caller always owns final-result publication.
 
     The final transient frame also gets a pause so a result is not instantly
     overwritten. Cancellation is deliberately propagated to the owning cog.
+    An already published first frame and unchanged consecutive frames keep
+    their display time without another Discord edit.
     """
-    for frame in islice(frames, MAX_FRAMES):
-        try:
-            async with asyncio.timeout(FRAME_EDIT_TIMEOUT):
-                await edit(embed=frame, view=None, allowed_mentions=discord.AllowedMentions.none())
-        except NETWORK_ERRORS as error:
-            # HTTP errors can carry webhook URLs. Never copy their text to logs.
-            log.warning("animation.frame.failed type=%s", type(error).__name__)
-            return False
+    displayed = None
+    for index, frame in enumerate(islice(frames, MAX_FRAMES)):
+        payload = frame.to_dict()
+        if payload != displayed and not (index == 0 and first_frame_shown):
+            try:
+                async with asyncio.timeout(FRAME_EDIT_TIMEOUT):
+                    await edit(embed=frame, view=None, allowed_mentions=discord.AllowedMentions.none())
+            except NETWORK_ERRORS as error:
+                # HTTP errors can carry webhook URLs. Never copy their text to logs.
+                log.warning("animation.frame.failed type=%s", type(error).__name__)
+                return False
+        displayed = payload
         await asyncio.sleep(frame_delay(frame, delay))
     return True

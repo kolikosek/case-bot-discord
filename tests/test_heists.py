@@ -5,7 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from commands.game_store import GameStore, MAX_BALANCE
+from commands.game_ui import coins
 from commands.heist_store import HeistStore, LOCATIONS
+from commands.heists import heist_frames, round_embed
 from utils.common import UserError
 from utils.config import open_database
 
@@ -25,6 +27,7 @@ class HeistStoreTests(unittest.TestCase):
                     store.start(1, 2, "vault", "unfunded", now=99)
                 core.adjust(1, 2, 999000, 1, "fund")
                 started = store.start(1, 2, "vault", "start", now=100)
+                self.assertEqual(heist_frames(started, reveal=True, remaining=59), [])
                 heist_id = started["id"]
                 puzzles = json.loads(db.execute("SELECT puzzle FROM heist_rounds WHERE id=?", (heist_id,)).fetchone()[0])
                 self.assertEqual(len({puzzle["kind"] for puzzle in puzzles}), 8)
@@ -51,6 +54,7 @@ class HeistStoreTests(unittest.TestCase):
                     answered_at = 150 if step == last_step else 103 + step
                     current = store.answer(1, 2, heist_id, step, choice, f"step-{step}", now=answered_at)
                 self.assertEqual((current["status"], current["reward"], current["balance"]), ("success", 1500000, 1700000))
+                self.assertIn(coins(current["reward"]), heist_frames(current)[0].description)
                 store.answer(1, 2, heist_id, last_step, actions[-1][2], f"step-{last_step}", now=151)
                 store.answer(1, 2, heist_id, last_step, actions[-1][2], "new-click", now=152)
                 entries = core.history(1, 2)
@@ -60,6 +64,20 @@ class HeistStoreTests(unittest.TestCase):
                 self.assertEqual(store.history(2, 2), [])
                 with self.assertRaises(UserError):
                     store.start(1, 2, "vault", "cooldown", now=153)
+
+    def test_memory_preview_shows_order_only_before_the_buttons(self):
+        with closing(open_database(":memory:")) as db:
+            core = GameStore(db)
+            core.adjust(1, 2, 60_000, 1, "fund")
+            opened = HeistStore(core).start(1, 2, "museum", "start", now=100)
+        frame, = heist_frames(opened, reveal=True, remaining=12)
+        compact_frame, = heist_frames(opened, reveal=True, remaining=3)
+        self.assertLess(compact_frame.duration, frame.duration)
+        self.assertTrue(frame.description.endswith("\n".join(
+            f"**{index}.** {symbol}" for index, symbol in enumerate(opened["preview"], 1)
+        )))
+        self.assertFalse(any(symbol in round_embed(opened).description for symbol in opened["preview"]))
+        self.assertEqual(heist_frames(dict(opened, stage_step=1), reveal=True, remaining=12), [])
 
     def test_expired_bank_attempt_releases_reserved_payout(self):
         with closing(open_database(":memory:")) as db:

@@ -177,10 +177,18 @@ class ActivityEvents:
         if guild is None:
             return
         data = payload.data
+        before = payload.cached_message
+        message_author = getattr(getattr(payload, "message", None), "author", None)
+        cached_author = getattr(before, "author", None)
+        raw_author_id = (data.get("author") or {}).get("id")
+        bot_id = getattr(getattr(self.bot, "user", None), "id", None)
+        if bot_id is not None and str(bot_id) in (
+            str(raw_author_id), str(author_id(message_author)), str(author_id(cached_author)),
+        ):
+            return
         show_content = self.bot.intents.message_content
         if "content" not in data and "attachments" not in data and (show_content or not data.get("edited_timestamp")):
             return
-        before = payload.cached_message
         edited = discord.utils.parse_time(data.get("edited_timestamp"))
         text = data.get("content")
         attachments = data.get("attachments")
@@ -197,7 +205,7 @@ class ActivityEvents:
                 return
         if self.seen_edit(payload, edited):
             return
-        author = getattr(getattr(payload, "message", None), "author", None) or getattr(before, "author", None)
+        author = message_author or cached_author
         embed = log_card("✏️ Edytowano wiadomość", "Wiadomości", WARNING)
         message_metadata(embed, payload, link=True)
         embed.add_field(name="Autor", value=user_label(author_id(author, data.get("author")), author), inline=False)

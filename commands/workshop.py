@@ -8,8 +8,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.common import SafeModal, UserError, defer, log_error, reply, require_module
-from utils.style import CASES, WARNING
-from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames
+from utils.style import CASES, WARNING, label_card
+from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames, progress_bar
 from .game_ui import OwnedView, action_embed, coins, item_embed, item_line, item_name, rarity_data
 from .workshop_store import WorkshopStore
 
@@ -51,6 +51,7 @@ def preview_embed(preview):
 def result_embed(result):
     if result["success"]:
         embed = item_embed(result["item"], title="✨ Kontrakt zakończony" if result["mode"] == "contract" else "🏆 Ulepszenie udane!")
+        label_card(embed, "Warsztat")
     else:
         embed = action_embed("Warsztat", "💥 Ulepszenie nieudane", "Wskazany skin został zużyty. Tym razem nie trafił do Ciebie nowy przedmiot.", colour=WARNING)
     embed.add_field(name="📜 Zużyte skiny", value=", ".join(f"`#{value}`" for value in result["consumed_ids"]), inline=False)
@@ -60,6 +61,32 @@ def result_embed(result):
                     + ("z zakresu 0–99" if result["mode"] == "contract" else
                        f"z zakresu 0–9999 · sukces poniżej **{result['chance_bps']}**"), inline=False)
     return embed
+
+
+def workshop_frames(result):
+    contract = result["mode"] == "contract"
+    labels = "📜 Kontrakt" if contract else "⚒️ Ulepszenie"
+    items = result["items"]
+    if contract:
+        icons = "  ".join(rarity_data(item["rarity"])["emoji"] for item in items)
+        stages = (
+            ("📦 Wkład przyjęty", f"{icons}\n**{len(items)} skinów** · razem **{coins(result['value'])}**", 0.8),
+            ("🎯 Pula kontraktu", " · ".join(coins(row["value"]) for row in result["pool"]), 1.2),
+            ("📜 Kontrakt zapieczętowany", "Za chwilę zobaczysz wylosowany przedmiot.", 1.4),
+        )
+    else:
+        item = items[0]
+        stages = (
+            ("🛠️ Skin w komorze", item_line(item), 0.8),
+            ("⚡ Ustawiono cel", f"Docelowa wartość **{coins(result['target_value'])}**\n"
+                                  f"Szansa powodzenia **{percentage(result['chance_bps'])}**", 1.2),
+            ("✨ Komora się otwiera", "Za chwilę zobaczysz wynik ulepszenia.", 1.4),
+        )
+    return [
+        AnimationFrame(section="Warsztat", title=title, colour=CASES, duration=duration,
+                       description=f"**{labels}** · {progress_bar(index, len(stages))}\n\n{text}")
+        for index, (title, text, duration) in enumerate(stages, 1)
+    ]
 
 
 class WorkshopInput(SafeModal):
@@ -262,10 +289,8 @@ class Workshop(commands.Cog):
             self.busy.discard(key)
 
     async def present(self, interaction, result):
-        frames = [AnimationFrame(section="Warsztat", title="⚒️ Warsztat pracuje…", description="🟪" * (index + 1) + "⬛" * (4 - index),
-                                 duration=duration, colour=CASES) for index, duration in enumerate((0.8, 0.9, 1.1, 1.4, 1.8))]
         try:
-            await animate_frames(interaction.edit_original_response, frames)
+            await animate_frames(interaction.edit_original_response, workshop_frames(result))
         finally:
             try:
                 async with asyncio.timeout(2 if self.closing else 8):

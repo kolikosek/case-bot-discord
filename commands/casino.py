@@ -12,7 +12,7 @@ from utils.style import ACCENT, SUCCESS, WARNING, card
 from .casino_store import (CasinoStore, IDLE_SECONDS, RED, SLOT_SYMBOLS, SLOT_MULTIPLIERS,
                            PLINKO_NUMERATORS, COIN_CHOICES, DICE_CHOICES, BACCARAT_CHOICES,
                            KENO_CHOICES, RACE_CHOICES, WHEEL_NUMERATORS, score)
-from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames
+from .game_animation import AnimationFrame, NETWORK_ERRORS, animate_frames, progress_bar
 from .game_ui import OwnedView, action_embed, coins
 
 
@@ -32,6 +32,17 @@ EXTRA_RULES = {
     "race": "Wybierz jednego z 4 zawodników. Każdy ma **25% szansy** na wygraną. Trafienie zwycięzcy wypłaca **3,5×**.",
     "wheel": "Koło ma 12 równych pól. Sześć daje **0×**, dwa dają **0,5×**, dwa dają **1×**, jedno **3×**, a jedno **5×**.",
 }
+SPIN_DELAYS = (0.8, 0.8, 1.0, 1.1, 1.3, 1.5, 1.8)
+ROULETTE_ORDER = (0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23,
+                  10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26)
+RACE_POSITIONS = (
+    (1, 2, 4, 5, 7, 8, 10),
+    (2, 3, 4, 6, 6, 8, 9),
+    (1, 3, 5, 5, 6, 7, 8),
+    (2, 3, 5, 5, 6, 6, 7),
+)
+DIE_FACES = "⚀⚁⚂⚃⚄⚅"
+BACK_CARD = "`🂠`"
 
 
 def multiplier_text(numerator):
@@ -41,28 +52,28 @@ def multiplier_text(numerator):
 def plinko_board(path, steps=8):
     """Only reveal the committed path through the requested animation step."""
     visible = path[:steps]
-    position = sum(visible)
-    rows = ["　　　　　🔮"]
-    for depth in range(1, len(visible) + 1):
+    rows = []
+    for depth in range(len(path) + 1):
         slot = sum(visible[:depth])
-        cells = ["🔮" if index == slot else "·" for index in range(depth + 1)]
-        rows.append("　" * ((8 - depth) // 2) + " ".join(cells))
-    if steps >= 8:
-        rows.append(" ".join(f"**[{multiplier_text(value)}×]**" if slot == position else f"{multiplier_text(value)}×"
-                             for slot, value in enumerate(PLINKO_NUMERATORS)))
-    return "\n".join(rows)
+        cells = ["●" if index == slot and depth == len(visible)
+                 else "○" if index == slot and depth < len(visible)
+                 else "·" for index in range(depth + 1)]
+        rows.append(" " * (len(path) - depth) + " ".join(cells))
+    return "```\n" + "\n".join(rows) + "\n```"
 
 
-def baccarat_hand(cards, visible):
-    return "  ".join([f"`{card}`" for card in cards[:visible]] + ["`🂠`"] * (len(cards) - visible))
+def hand_preview(cards, visible):
+    return "  ".join([f"`{card}`" for card in cards[:visible]] + [BACK_CARD] * (len(cards) - visible))
 
 
 def race_board(positions, selected, step=7):
     lines = []
     for runner, name in RACE_CHOICES.items():
-        distance = (10 - positions.index(runner)) * step // 7
-        lane = "🟦" * distance + "▫️" * (10 - distance)
-        lines.append(f"{name}{' 🎯' if runner == selected else ''}\n{lane} 🏁")
+        rank = positions.index(runner)
+        distance = RACE_POSITIONS[rank][step - 1]
+        lane = "▰" * distance + "▱" * (10 - distance)
+        place = f" · **#{rank + 1}**" if step == 7 else ""
+        lines.append(f"{name}{' 🎯' if runner == selected else ''}{place}\n`{lane}` 🏁")
     return "\n".join(lines)
 
 
@@ -70,6 +81,14 @@ def wheel_strip(slot):
     values = [f"{multiplier_text(WHEEL_NUMERATORS[(slot + offset) % len(WHEEL_NUMERATORS)])}×" for offset in range(-2, 3)]
     values[2] = f"**[{values[2]}]**"
     return "  ┃  ".join(values)
+
+
+def roulette_number(number):
+    return f"{'🟢' if number == 0 else '🔴' if number in RED else '⚫'} {number}"
+
+
+def roulette_choice(choice):
+    return CHOICES.get(choice, f"Numer {choice.partition(':')[2]}")
 
 
 def guard(interaction, guild_id, owner_id):
@@ -91,11 +110,8 @@ def game_embed(game):
         if active:
             embed.add_field(name="⏱️ Czas na decyzję", value=f"<t:{int(game['last_action'] + IDLE_SECONDS)}:R> · później automatyczny Pas", inline=False)
     elif game["game"] == "roulette":
-        number = game["number"]
-        colour = "🟢" if number == 0 else "🔴" if number in RED else "⚫"
-        embed.add_field(name="🎡 Wylosowany numer", value=f"{colour} **{number}**")
-        choice = game["choice"]
-        embed.add_field(name="🎯 Twój zakład", value=CHOICES.get(choice, f"Numer {choice.partition(':')[2]}"))
+        embed.add_field(name="🎡 Wylosowany numer", value=f"**{roulette_number(game['number'])}**")
+        embed.add_field(name="🎯 Twój zakład", value=roulette_choice(game["choice"]))
     elif game["game"] == "slots":
         embed.add_field(name="🎰 Bębny", value="┃  " + "  ┃  ".join(game["symbols"]) + "  ┃", inline=False)
     elif game["game"] == "coinflip":
@@ -107,9 +123,12 @@ def game_embed(game):
     elif game["game"] == "plinko":
         embed.add_field(name="🔮 Droga kulki", value=plinko_board(game["path"]), inline=False)
         embed.add_field(name="🎯 Mnożnik pola", value=f"**{multiplier_text(game['multiplier_numerator'])}×** · pole {game['slot'] + 1}/9")
+        pockets = " · ".join(f"**[{multiplier_text(value)}×]**" if index == game["slot"]
+                             else f"{multiplier_text(value)}×" for index, value in enumerate(PLINKO_NUMERATORS))
+        embed.add_field(name="Pola od lewej", value=pockets, inline=False)
     elif game["game"] == "baccarat":
-        embed.add_field(name=f"👤 Gracz · {game['player_score']}", value=baccarat_hand(game["player"], 2))
-        embed.add_field(name=f"🎩 Bankier · {game['banker_score']}", value=baccarat_hand(game["banker"], 2))
+        embed.add_field(name=f"👤 Gracz · {game['player_score']}", value=hand_preview(game["player"], 2))
+        embed.add_field(name=f"🎩 Bankier · {game['banker_score']}", value=hand_preview(game["banker"], 2))
         embed.add_field(name="🎴 Wynik rozdania", value=BACCARAT_CHOICES[game["winner"]])
         embed.add_field(name="🎯 Twój zakład", value=BACCARAT_CHOICES[game["choice"]])
     elif game["game"] == "keno":
@@ -132,61 +151,115 @@ def game_embed(game):
     return embed
 
 
+def animation_card(game, title, description, index, delays):
+    frame = AnimationFrame(section="Kasyno", duration=delays[index], title=title, description=description)
+    frame.add_field(name="🪙 Stawka", value=coins(game["stake"]))
+    phase = index + 1
+    frame.add_field(name=f"⏳ Etap {phase}/{len(delays)}", value=progress_bar(phase, len(delays)), inline=False)
+    return frame
+
+
+def blackjack_frames(game):
+    active = game["status"] == "active"
+    # Let the player make the next decision promptly after drawing a card.
+    delays = (0.8, 0.8, 1.0) if active else (0.8, 0.8, 1.0, 1.2)
+    for index in range(len(delays)):
+        finished = index == len(delays) - 1
+        visible_player = 1 if index == 0 else len(game["player"])
+        visible_dealer = len(game["dealer"]) if finished and not active else min(index, 1)
+        player = hand_preview(game["player"], visible_player)
+        dealer = hand_preview(game["dealer"], visible_dealer)
+        if active:
+            dealer += "  " + BACK_CARD
+        phase = "Odkrywanie kart"
+        if finished:
+            phase = "Twój ruch" if active else "Punkty rozdania"
+            player += f" · **{game['player_score']} pkt**"
+            if not active:
+                dealer += f" · **{game['dealer_score']} pkt**"
+        title = f"🃏 Blackjack · {phase}"
+        content = f"**Twoja ręka**\n{player}\n\n**Krupier**\n{dealer}"
+        yield animation_card(game, title, content, index, delays)
+
+
 def game_frames(game):
+    name = game["game"]
+    if name == "blackjack":
+        return list(blackjack_frames(game))
+
     frames = []
-    for index in range(7):
-        if game["game"] == "roulette":
-            values = [(game["id"] * 11 + index * 7 + step) % 37 for step in range(5)]
-            if index == 6:
-                values[2] = game["number"]
-            rows = "  ┃  ".join(f"{'🟢' if number == 0 else '🔴' if number in RED else '⚫'} {number}" for number in values)
-            title, content = "🎡 Koło ruletki", f"**　　　　　　　　▼**\n{rows}\n**　　　　　　　　▲**"
-        elif game["game"] == "slots":
-            symbols = game["symbols"] if index == 6 else [SLOT_SYMBOLS[(game["id"] + index + step) % 5] for step in range(3)]
-            title, content = "🎰 Bębny zwalniają…", "┃  " + "  ┃  ".join(symbols) + "  ┃"
-        elif game["game"] == "coinflip":
-            side = game["side"] if index == 6 else ("heads", "tails")[(game["id"] + index) % 2]
-            title = "🪙 Moneta opada…" if index >= 4 else "🪙 Moneta w powietrzu"
-            content = f"## {COIN_CHOICES[side]}\n\nTwój wybór · **{COIN_CHOICES[game['choice']]}**"
-        elif game["game"] == "dice":
-            dice = game["dice"] if index == 6 else [(game["id"] + index * 3 + step * 2) % 6 + 1 for step in range(2)]
-            title, content = "🎲 Kości się toczą…", f"## 🎲 {dice[0]}　＋　{dice[1]} 🎲\n\nTwój zakład · **{DICE_CHOICES[game['choice']]}**"
-        elif game["game"] == "plinko":
-            title = "🔮 Kulka szuka swojego pola…"
-            content = plinko_board(game["path"], steps=min(8, index + 2))
-        elif game["game"] == "baccarat":
-            title = "🎴 Bakarat · odkrywanie kart"
-            dealt = (index + 2) // 2
-            content = (f"👤 Gracz　{baccarat_hand(game['player'], (dealt + 1) // 2)}\n"
-                       f"🎩 Bankier　{baccarat_hand(game['banker'], dealt // 2)}\n\n"
+    for index in range(len(SPIN_DELAYS)):
+        landed = index == len(SPIN_DELAYS) - 1
+        if name == "roulette":
+            target = ROULETTE_ORDER.index(game["number"])
+            centre = target - (31, 24, 18, 12, 7, 3, 0)[index]
+            pockets = [roulette_number(ROULETTE_ORDER[(centre + offset) % len(ROULETTE_ORDER)])
+                       for offset in range(-2, 3)]
+            pockets[2] = f"**[{pockets[2]}]**"
+            title = "🎡 Ruletka · Kulka zatrzymana" if landed else "🎡 Ruletka · Kulka w ruchu"
+            content = f"**Pole pod wskaźnikiem**\n{'  │  '.join(pockets)}\n\nTwój zakład · **{roulette_choice(game['choice'])}**"
+        elif name == "slots":
+            locked = min(3, (index + 1) // 2)
+            display = []
+            for reel, symbol in enumerate(game["symbols"]):
+                if reel < locked:
+                    display.append(f"**〔{symbol}〕**")
+                else:
+                    spin = (game["id"] + index * (reel + 1) + reel) % len(SLOT_SYMBOLS)
+                    display.append(SLOT_SYMBOLS[spin])
+            title = "🎰 Automaty · Bębny zatrzymane" if landed else "🎰 Automaty · Bębny w ruchu"
+            content = "## " + "　│　".join(display) + f"\n\nZatrzymane bębny · **{locked}/3**"
+        elif name == "coinflip":
+            side = game["side"] if landed else ("heads", "tails")[(game["id"] + index) % 2]
+            shown = "◈ Moneta na krawędzi" if index in (1, 3) else COIN_CHOICES[side]
+            phase = "Moneta opada" if index >= 4 else "Moneta w powietrzu"
+            title = f"🪙 Rzut monetą · {'Wynik' if landed else phase}"
+            content = f"## {shown}\n\nTwój wybór · **{COIN_CHOICES[game['choice']]}**"
+        elif name == "dice":
+            values = list(game["dice"])
+            for die in range(2):
+                if not landed and (index < 4 or die == 1):
+                    values[die] = (game["id"] + index * (3 + die) + die * 2) % 6 + 1
+            faces = "　＋　".join(f"{DIE_FACES[value - 1]} **{value}**" for value in values)
+            phase = "Pierwsza kość zatrzymana" if index >= 4 else "Kości się toczą"
+            title = f"🎲 Kości · {'Rzut zakończony' if landed else phase}"
+            detail = f"**Suma: {game['total']}**\n" if landed else ""
+            content = f"## {faces}\n\n{detail}Twój zakład · **{DICE_CHOICES[game['choice']]}**"
+        elif name == "plinko":
+            steps = (0, 1, 2, 4, 6, 7, 8)[index]
+            title = "🔮 Plinko · Kulka w kieszeni" if landed else "🔮 Plinko · Kulka w ruchu"
+            content = plinko_board(game["path"], steps=steps)
+            if landed:
+                multiplier = multiplier_text(game["multiplier_numerator"])
+                content += f"**Pole {game['slot'] + 1}/9 · {multiplier}×**"
+            else:
+                content += f"Przebyte rzędy · **{steps}/8**"
+        elif name == "baccarat":
+            dealt = (0, 1, 2, 3, 3, 4, 4)[index]
+            title = "🎴 Bakarat · Wynik rozdania" if landed else "🎴 Bakarat · Odkrywanie kart"
+            content = (f"**👤 Gracz**　{hand_preview(game['player'], (dealt + 1) // 2)}\n"
+                       f"**🎩 Bankier**　{hand_preview(game['banker'], dealt // 2)}\n\n"
                        f"Twój zakład · **{BACCARAT_CHOICES[game['choice']]}**")
-        elif game["game"] == "keno":
-            title = "🔢 Keno · losowanie kul"
-            visible = min(3, (index + 1) // 2)
+            if landed:
+                content += f"\nWynik · **{BACCARAT_CHOICES[game['winner']]}**"
+        elif name == "keno":
+            visible = (0, 0, 1, 1, 2, 2, 3)[index]
             balls = [f"**{number:02d}**" for number in game["numbers"][:visible]] + ["⚪"] * (3 - visible)
+            title = "🔢 Keno · Komplet kul" if landed else "🔢 Keno · Losowanie kul"
             content = "## " + "　".join(balls) + f"\n\nTwój numer · **{game['choice']}**"
-        elif game["game"] == "race":
-            title = "🏁 Finisz" if index == 6 else "🏎️ Zawodnicy na torze"
+            if landed:
+                content += "\n🎯 Trafiona liczba" if int(game["choice"]) in game["numbers"] else "\nW tym losowaniu nie padła Twoja liczba"
+        elif name == "race":
+            title = "🏁 Wyścigi · Finisz" if landed else "🏎️ Wyścigi · Zawodnicy na torze"
             content = race_board(game["positions"], game["choice"], step=index + 1)
-        elif game["game"] == "wheel":
+        else:  # wheel
             slot = (game["slot"] - (27, 21, 16, 11, 7, 3, 0)[index]) % len(WHEEL_NUMERATORS)
-            title = "🎯 Koło fortuny zwalnia…" if index >= 4 else "🎯 Koło fortuny w ruchu"
-            content = wheel_strip(slot)
-        else:
-            shown = min(len(game["player"]), max(1, (len(game["player"]) * (index + 1) + 6) // 7))
-            content = "  ".join(f"`{card}`" for card in game["player"][:shown]) + ("  `🂠`" if shown < len(game["player"]) else "")
-            title = "🃏 Rozdawanie kart"
-        frame = AnimationFrame(section="Kasyno", duration=(0.8, 0.8, 1.0, 1.1, 1.3, 1.5, 1.8)[index], title=title, description=content, colour=ACCENT)
-        if game["game"] == "blackjack":
-            visible = 1 if game["status"] == "active" else min(len(game["dealer"]), max(1, index // 2))
-            cards = "  ".join(f"`{card}`" for card in game["dealer"][:visible])
-            if game["status"] == "active" or visible < len(game["dealer"]):
-                cards += "  `🂠`"
-            frame.add_field(name="🎩 Karty krupiera", value=cards, inline=False)
-        frame.add_field(name="🪙 Stawka", value=coins(game["stake"]))
-        frame.add_field(name="⏳ Odkrywanie wyniku", value="🟪" * (index + 1) + "⬛" * (6 - index), inline=False)
-        frame.set_footer(text="Za chwilę wynik gry i podsumowanie portfela")
-        frames.append(frame)
+            phase = "Zwalnia" if index >= 4 else "W ruchu"
+            title = f"🎯 Koło fortuny · {'Zatrzymane' if landed else phase}"
+            content = f"**Pole pod wskaźnikiem**\n{wheel_strip(slot)}"
+            if landed:
+                content += f"\n\nPole **{game['slot'] + 1}/{len(WHEEL_NUMERATORS)}**"
+        frames.append(animation_card(game, title, content, index, SPIN_DELAYS))
     return frames
 
 

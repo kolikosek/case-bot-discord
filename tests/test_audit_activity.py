@@ -133,6 +133,23 @@ class ActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Treść po", fields(self.last_log()))
         self.assertEqual(self.logs.emit.await_count, 2)
 
+    async def test_ticket_panel_edit_is_ignored_with_or_without_a_cache(self):
+        bot_user = SimpleNamespace(id=MEMBER_ID + 1)
+        self.logs.bot.user = bot_user
+        data = {"edited_timestamp": discord.utils.utcnow().isoformat(), "content": "", "components": [{}]}
+        await self.logs.on_raw_message_edit(payload(
+            data=data | {"author": {"id": str(bot_user.id), "bot": True}}, cached_message=None,
+        ))
+        await self.logs.on_raw_message_edit(payload(
+            data=data, cached_message=message(author=bot_user, content="Stara treść"),
+        ))
+        self.logs.emit.assert_not_awaited()
+
+        await self.logs.on_raw_message_edit(payload(
+            data=data | {"author": {"id": str(MEMBER_ID)}, "content": "Zmieniono treść"}, cached_message=None,
+        ))
+        self.logs.emit.assert_awaited_once()
+
     async def test_voice_join_flags_move_and_leave(self):
         member = SimpleNamespace(id=MEMBER_ID, display_name="Ola", guild=self.logs.guild)
         with patch("commands.audit_activity.monotonic", side_effect=[10, 83, 90]):

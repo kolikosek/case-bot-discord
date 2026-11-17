@@ -101,7 +101,10 @@ class TicketRepeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.form_id, second.form_id)
 
     async def test_existing_recorded_public_panels_are_upgraded_without_new_message(self):
-        message = SimpleNamespace(edit=AsyncMock())
+        legacy = TicketPanel(self.cog, [], legacy=True)
+        self.views.append(legacy)
+        message = SimpleNamespace(components=[discord.ActionRow(row) for row in legacy.to_components()],
+                                  edit=AsyncMock())
         guild = SimpleNamespace(id=10)
         channel = SimpleNamespace(id=60, guild=guild, fetch_message=AsyncMock(return_value=message))
         cog = SimpleNamespace(bot=SimpleNamespace(db=self.db, get_guild=lambda _: guild,
@@ -111,3 +114,6 @@ class TicketRepeatTests(unittest.IsolatedAsyncioTestCase):
         view = message.edit.call_args.kwargs["view"]
         self.views.append(view)
         self.assertEqual([item.custom_id for item in view.children], ["ticket:new"])
+        message.components = [discord.ActionRow(row) for row in view.to_components()]
+        await Tickets.refresh_entry_panels(cog)
+        message.edit.assert_awaited_once()
