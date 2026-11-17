@@ -122,7 +122,8 @@ class Verification(commands.Cog):
                     raise UserError("Discord odmówił nadania roli. Poproś administrację o sprawdzenie uprawnień bota.") from error
         embed = card("Weryfikacja", title="✅ Masz już dostęp" if already_verified else "✅ Weryfikacja ukończona",
                               description=f"Twoja rola weryfikacji: <@&{role.id}>.", colour=SUCCESS)
-        await reply(interaction, embed=embed)
+        community = self.bot.get_cog("Community")
+        await reply(interaction, embed=embed, view=community.after_verification_view(interaction) if community else None)
 
     @app_commands.command(name="weryfikacja", description="Ustaw lub wyłącz panel weryfikacji nadający rolę")
     @app_commands.guild_only()

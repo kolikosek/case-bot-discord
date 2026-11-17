@@ -6,7 +6,13 @@
 4. W swoim `.env` zachowaj token i ustaw `DISCORD_GUILD_ID` na ID serwera oraz `DISCORD_SYNC_COMMANDS=true`. **Ponownie zainstaluj aktualny `requirements.txt`** — poprawka ciszy wymaga `davey==0.1.7` wraz z `discord.py==2.7.1`; poprzednie `davey==0.2.0` jest niezgodne. Zatrzymaj i uruchom proces ponownie. W logu sprawdź `music.voice.dependencies` i `compatible=True`. Domyślny dostawca Samplecut działa bez klucza API; opcjonalne ustawienia muzyki są w `.env.example`. Dla potwierdzeń ogłoszeń włącz istniejące `DISCORD_MEMBERS_INTENT=true` i Server Members Intent w Developer Portal.
 5. Uruchom bota. Przy starcie zsynchronizuje komendy. `/help` otwiera wybór modułu i komendy z opisem oraz parametrami; `/config setup ekonomia:true skrzynki:true` włącza ekonomię i skrzynki, gdy były wyłączone.
 
-Bot ma **42 końcowe komendy slash**, pod **13 głównymi wpisami**. Większość działań obsługują przyciski i formularze. Dokładne uprawnienia i wdrożenie opisuje `README.md`.
+Większość działań obsługują przyciski i formularze. Dokładne uprawnienia i ustawienia opisuje `README.md`.
+
+## Nowe funkcje serwera
+
+- Ustaw kanał zasad w `/config start`, kanał ekip i opcjonalną rolę w `/config gramy`, a miejsce głosowania w `/pomysl kanal`.
+- `/start` otwiera przewodnik także bezpośrednio po weryfikacji. `/moje` pokazuje prywatne odnośniki do bieżących spraw.
+- Gracze tworzą rekrutację do CS2 przez `/gramy` i zgłaszają pomysły przez `/pomysl dodaj`. Wydarzenia z zapisami otworzysz przez `/wydarzenia utworz`, jeśli masz uprawnienie **Zarządzanie serwerem**.
 
 ## Muzyka
 

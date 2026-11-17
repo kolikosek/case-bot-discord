@@ -16,6 +16,9 @@ LABELS = {
     "ocena": ("➕", "Plusy i minusy"), "warsztat": ("⚒️", "Warsztat"),
     "sklep": ("🛍️", "Sklep"), "odczyt": ("📣", "Potwierdzenia ogłoszeń"),
     "music": ("🎵", "Muzyka"),
+    "start": ("🧭", "Przewodnik po serwerze"), "moje": ("📌", "Moje sprawy"),
+    "gramy": ("🎮", "Szukam ekipy"), "wydarzenia": ("📅", "Wydarzenia"),
+    "pomysl": ("💡", "Pomysły"),
 }
 FLAGS = {"giveaway": "giveaways_enabled", "ticket": "tickets_enabled",
          "ekonomia": "economy_enabled", "kasyno": "economy_enabled", "sklep": "economy_enabled",
@@ -34,6 +37,11 @@ HINTS = {
     "odczyt": "Uczestnicy mają 24 godziny na reakcję, a po przypomnieniu PV dodatkowe 2 godziny. Administrator konfiguruje rangi przez /config odczyt.",
     "ocena": "Administrator przyznaje plus lub minus z powodem. Rangi i awanse wynikają z konfiguracji systemu ocen.",
     "config": "Te komendy są dla administratorów. Ustawienia obowiązują na bieżącym serwerze.",
+    "start": "Otwórz zasady, pomoc, kanał ekip i preferencje powiadomień.",
+    "moje": "Sprawdź swoje otwarte zgłoszenia, bitwy w poczekalni i ogłoszenia do potwierdzenia.",
+    "gramy": "Wybierz tryb, liczbę wolnych miejsc i godzinę. Bez opcji otworzysz ustawienia powiadomień o ekipach.",
+    "wydarzenia": "Zobacz kalendarz i zapisz się z karty wydarzenia. Przy pełnej liście trafisz do rezerwy.",
+    "pomysl": "Wyślij pomysł do omówienia. Członkowie głosują pod jego kartą, a administracja ustawia status.",
 }
 
 
@@ -50,6 +58,9 @@ def available_commands(bot, interaction):
             continue
         if root in {"config", "ocena", "odczyt"} and not is_admin:
             continue
+        if root == "wydarzenia" and command.name in {"utworz", "odwolaj"}:
+            if not (is_admin or getattr(interaction.permissions, "manage_guild", False)):
+                continue
         if root == "giveaway" and command.name not in {"list", "history"}:
             if not (is_admin or has_role(interaction, settings.get("giveaway_role_id"))):
                 continue

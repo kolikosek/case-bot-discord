@@ -24,7 +24,7 @@ Ta aktualizacja wymaga ponownej instalacji aktualnego `requirements.txt`, równi
 
 Zaproś bota z zakresami `bot` oraz `applications.commands`. Do paneli potrzebuje View Channel, Send Messages, Embed Links i Read Message History. Do ticketów również Manage Channels, Manage Roles i Attach Files na kanale archiwum. Logi moderacji wymagają View Audit Log. Dla transkryptów włącz Message Content Intent, dla dołączeń członków Server Members Intent oraz `DISCORD_MEMBERS_INTENT=true`.
 
-Bot ma **43 końcowe komendy slash**, zebrane pod **13 głównymi wpisami**: `/config`, `/help`, `/giveaway`, `/ticket`, `/ekonomia`, `/skrzynki`, `/plecak`, `/warsztat`, `/sklep`, `/kasyno`, `/ocena`, `/odczyt` i `/music`. Pozostałe działania są dostępne w panelach. Przy starcie synchronizuje aktualny zestaw i usuwa nieaktualne komendy z konfigurowanego zakresu; pozostaw `DISCORD_SYNC_COMMANDS=true`.
+Komendy są zebrane w grupach i dostępne w `/help`. Pozostałe działania obsługują przyciski i formularze. Przy starcie bot synchronizuje komendy. Pozostaw `DISCORD_SYNC_COMMANDS=true`, aby zobaczyć nowe po aktualizacji.
 
 | Moduł | Komendy |
 | --- | --- |
@@ -39,6 +39,10 @@ Bot ma **43 końcowe komendy slash**, zebrane pod **13 głównymi wpisami**: `/c
 | Napady | `/ekonomia` → **Napady** — osiem miejsc z minigrami i łupem w monetach |
 | Oceny graczy | `/ocena gracz:osoba typ:Plus powod:tekst` lub `typ:Minus` — tylko administrator |
 | Potwierdzenia ogłoszeń | `/odczyt start`, `/odczyt lista`, `/odczyt anuluj` — tylko administrator |
+| Przewodnik i pulpit | `/start` — zasady, ekipy, pomoc i ustawienia powiadomień. `/moje` — prywatna lista Twoich zgłoszeń, bitew w poczekalni i ogłoszeń do potwierdzenia |
+| Ekipy CS2 | `/gramy` — utwórz kartę ekipy lub otwórz ustawienia powiadomień. `/config gramy` — kanał i rola powiadomień |
+| Kalendarz | `/wydarzenia lista`, `/wydarzenia utworz`, `/wydarzenia odwolaj` — zapisy i lista rezerwowa z karty wydarzenia |
+| Pomysły | `/pomysl dodaj` — publikacja i głosy. `/pomysl kanal` oraz `/pomysl status` — administracja |
 | Muzyka | `/music link`, `/music plik`, `/music kolejka`, `/music pauza`, `/music wznow`, `/music pomin`, `/music stop`, `/music status` — także przyciski odtwarzacza |
 | Ustawienia | `/config setup`, `/config show`, `/config logs`, `/config voice`, `/config oceny`, `/config odczyt`, `/config weryfikacja` — administrator |
 
@@ -55,6 +59,14 @@ Portfel ma filtry historii, a pożyczki pokazują pełną kwotę do spłaty prze
 Użyj `/config weryfikacja` z kanałem w polu `kanal` i zwykłą rolą w polu `rola`. Bot opublikuje panel, a kliknięcie przycisku nada skonfigurowaną rolę. Możesz zmienić `tytul`, `opis` i tekst pola `przycisk`. Wywołanie bez pól pokazuje stan. `wlaczone:false` wyłącza nadawanie roli, a `wlaczone:true` wznawia weryfikację z zapisanymi ustawieniami. Konfiguracja i przycisk działają po restarcie.
 
 Bot potrzebuje uprawnienia **Zarządzanie rolami**, roli wyżej od nadawanej oraz możliwości wysyłania wiadomości z embedami na wybranym kanale. Udostępnij kanał weryfikacji nowym członkom. Jeśli rola ma odblokować resztę serwera, ustaw jej dostęp w uprawnieniach kanałów Discorda.
+
+## Przewodnik, ekipy i kalendarz
+
+- Po weryfikacji bot pokazuje przycisk do przewodnika. `/start` otwiera ten sam panel. Wybierz kanał zasad przez `/config start kanal_zasad:#zasady` albo ustaw go w Discordzie. `/moje` pokazuje prywatne odnośniki do otwartych zgłoszeń, bitew w poczekalni i ogłoszeń z oczekującą reakcją.
+- `/config gramy kanal:#szukam-ekipy rola:@Powiadomienia-CS2` ustawia miejsce publikacji i opcjonalną rolę. Użyj osobnej roli bez dodatkowych dostępów. Bot potrzebuje **Zarządzania rolami**, pozycji wyżej na liście ról i możliwości wzmiankowania tej roli w kanale ekip. Członkowie zapisują się na powiadomienia w `/start` lub `/gramy` bez opcji. Bez ustawionego kanału bot publikuje karty w kanale użycia komendy.
+- Przykład rekrutacji to `/gramy tryb:Premier miejsca:3 za_minut:30`. Po zapełnieniu składu dołączanie się zamyka. Gdy ktoś się wypisze, miejsce jest ponownie dostępne. Przycisk **Pokój głosowy** prowadzi do pokoju organizatora lub wskazuje kanał wejściowy z `/config voice`. Organizator udostępnia prywatny pokój przez jego panel.
+- Osoba z uprawnieniem **Zarządzanie serwerem** tworzy wydarzenie przez `/wydarzenia utworz`. Podaj termin względny, np. `2h`, albo pełną datę z przesunięciem strefy, np. `2027-01-15T20:00:00+01:00`. `/wydarzenia lista` pokazuje karty dostępne dla danej osoby. Gdy zwolni się miejsce, bot zapisuje pierwszą osobę z rezerwy i próbuje ją powiadomić. Zapisani dostają przypomnienie na PV około 15 min przed startem, jeśli przyjmują wiadomości od bota.
+- Ustaw tekstowy kanał pomysłów lub forum bez wymaganych tagów przez `/pomysl kanal`. Członkowie publikują przez `/pomysl dodaj` i mogą zmienić lub wycofać głos. Administrator używa `/pomysl status`, wybierając status i podając powód. Wdrożenie lub odrzucenie zamyka głosowanie.
 
 ## Muzyka na kanale głosowym
 
