@@ -33,6 +33,7 @@ SECTIONS = {
     "Mój serwer": ACCENT,
     "Szukam ekipy": 0x3BA5BD,
     "Wydarzenia": 0x5979DB,
+    "Turnieje": 0xCD9C3D,
     "Pomysły": 0x9670DF,
     "Ogłoszenia": 0x5979DB,
     "Oceny": 0x5979DB,

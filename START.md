@@ -13,6 +13,7 @@ Większość działań obsługują przyciski i formularze. Dokładne uprawnienia
 - Ustaw kanał zasad w `/config start`, kanał ekip i opcjonalną rolę w `/config gramy`, a miejsce głosowania w `/pomysl kanal`.
 - `/start` otwiera przewodnik także bezpośrednio po weryfikacji. `/moje` pokazuje prywatne odnośniki do bieżących spraw.
 - Gracze tworzą rekrutację do CS2 przez `/gramy` i zgłaszają pomysły przez `/pomysl dodaj`. Wydarzenia z zapisami otworzysz przez `/wydarzenia utworz`, jeśli masz uprawnienie **Zarządzanie serwerem**.
+- Administrator ustawia mapy w `/config turniej`, publikuje zapisy w `/turniej utworz` i prowadzi mecze w `/turniej panel`. Instrukcja zapisów, veto i terminarza jest w `README.md`.
 
 ## Muzyka
 

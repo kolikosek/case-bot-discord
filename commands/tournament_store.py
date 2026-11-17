@@ -1,0 +1,143 @@
+"""Tournament settings, metadata, and durable publication state."""
+import json
+import time
+
+from utils.common import UserError, migrate
+
+
+DEFAULT_MAPS = ("Ancient", "Anubis", "Dust II", "Inferno", "Mirage", "Nuke", "Train")
+MAX_ACTIVE = 8
+SCHEMA = """
+CREATE TABLE tournament_settings (
+    guild_id INTEGER PRIMARY KEY,
+    maps_json TEXT NOT NULL
+);
+CREATE TABLE tournaments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER UNIQUE,
+    bracket_message_id INTEGER UNIQUE,
+    owner_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    team_size INTEGER NOT NULL CHECK(team_size BETWEEN 1 AND 5),
+    best_of INTEGER NOT NULL CHECK(best_of IN (1,3,5)),
+    starts_at INTEGER NOT NULL,
+    signup_until INTEGER NOT NULL,
+    team_limit INTEGER NOT NULL CHECK(team_limit BETWEEN 2 AND 32),
+    match_interval INTEGER NOT NULL CHECK(match_interval BETWEEN 300 AND 10800),
+    status TEXT NOT NULL DEFAULT 'signup' CHECK(status IN ('signup','scheduled','running','finished','cancelled')),
+    maps_json TEXT NOT NULL,
+    auto_next INTEGER NOT NULL DEFAULT 1 CHECK(auto_next IN (0,1)),
+    champion_team_id INTEGER,
+    cancel_reason TEXT,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX tournament_guild_status ON tournaments(guild_id,status,id);
+CREATE INDEX tournament_wakeup ON tournaments(status,signup_until,retry_at);
+"""
+
+
+def parse_maps(value):
+    maps = [" ".join(part.split()) for part in value.replace("\n", ",").split(",")]
+    if not 1 <= len(maps) <= 15 or any(not name or len(name) > 40 for name in maps):
+        raise UserError("Podaj od 1 do 15 nazw map po przecinku. Każda nazwa może mieć do 40 znaków.")
+    if len({name.casefold() for name in maps}) != len(maps):
+        raise UserError("Każda mapa może wystąpić na liście tylko raz.")
+    return maps
+
+
+class TournamentStore:
+    def __init__(self, db, clock=time.time):
+        self.db = db
+        self.clock = clock
+        migrate(db, "tournaments", 1, SCHEMA)
+
+    def now(self):
+        return int(self.clock())
+
+    def get(self, guild_id, tournament_id):
+        row = self.db.execute("SELECT * FROM tournaments WHERE guild_id=? AND id=?",
+                              (guild_id, tournament_id)).fetchone()
+        if row is None:
+            raise UserError("Nie znaleziono turnieju o tym numerze na tym serwerze.")
+        return row
+
+    def by_id(self, tournament_id):
+        return self.db.execute("SELECT * FROM tournaments WHERE id=?", (tournament_id,)).fetchone()
+
+    def from_message(self, guild_id, message_id):
+        row = self.db.execute(
+            "SELECT * FROM tournaments WHERE guild_id=? AND (message_id=? OR bracket_message_id=?)",
+            (guild_id, message_id, message_id),
+        ).fetchone()
+        if row is None:
+            raise UserError("Ta karta turnieju jest niedostępna.")
+        return row
+
+    def maps(self, guild_id):
+        row = self.db.execute("SELECT maps_json FROM tournament_settings WHERE guild_id=?", (guild_id,)).fetchone()
+        return json.loads(row["maps_json"]) if row else list(DEFAULT_MAPS)
+
+    def set_maps(self, guild_id, maps):
+        with self.db:
+            self.db.execute("""INSERT INTO tournament_settings VALUES (?,?)
+                ON CONFLICT(guild_id) DO UPDATE SET maps_json=excluded.maps_json""",
+                            (guild_id, json.dumps(maps, ensure_ascii=False)))
+
+    def create(self, guild_id, channel_id, owner_id, name, team_size, best_of, starts_at,
+               signup_until, team_limit, match_interval, auto_next):
+        name = name.strip()
+        if not name or len(name) > 80:
+            raise UserError("Podaj nazwę turnieju do 80 znaków.")
+        now = self.now()
+        if not now + 60 <= signup_until <= starts_at <= now + 120 * 86400:
+            raise UserError("Wybierz przyszły start do 120 dni. Zapisy muszą kończyć się od minuty od teraz do startu turnieju.")
+        maps = self.maps(guild_id)
+        if len(maps) < best_of:
+            raise UserError(f"BO{best_of} wymaga co najmniej {best_of} map. Ustaw pulę w `/config turniej`.")
+        with self.db:
+            count = self.db.execute("""SELECT count(*) FROM tournaments
+                WHERE guild_id=? AND status IN ('signup','scheduled','running')""", (guild_id,)).fetchone()[0]
+            if count >= MAX_ACTIVE:
+                raise UserError(f"Na tym serwerze może być do {MAX_ACTIVE} aktywnych turniejów.")
+            cursor = self.db.execute("""INSERT INTO tournaments
+                (guild_id,channel_id,owner_id,name,team_size,best_of,starts_at,signup_until,
+                 team_limit,match_interval,maps_json,auto_next,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (guild_id, channel_id, owner_id, name, team_size, best_of, starts_at, signup_until,
+                 team_limit, match_interval, json.dumps(maps, ensure_ascii=False), auto_next, now))
+        return self.by_id(cursor.lastrowid)
+
+    def recent(self, guild_id):
+        return self.db.execute("""SELECT * FROM tournaments WHERE guild_id=?
+            ORDER BY (status IN ('signup','scheduled','running')) DESC,id DESC LIMIT 15""", (guild_id,)).fetchall()
+
+    def active(self):
+        return self.db.execute("""SELECT * FROM tournaments WHERE status IN ('signup','scheduled','running')
+            OR (dirty=1 AND retry_at<=?) ORDER BY id""", (self.now(),)).fetchall()
+
+    def update_state(self, tournament_id, status, *, reason=None):
+        self.db.execute("""UPDATE tournaments SET status=?,cancel_reason=?,dirty=1,retry_at=0,revision=revision+1 WHERE id=?""",
+                        (status, reason, tournament_id))
+
+    def touch(self, tournament_id):
+        with self.db:
+            self.db.execute("UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1 WHERE id=?", (tournament_id,))
+
+    def panel(self, tournament_id, *, bracket, message_id):
+        column = "bracket_message_id" if bracket else "message_id"
+        with self.db:
+            self.db.execute(f"UPDATE tournaments SET {column}=? WHERE id=?", (message_id, tournament_id))
+
+    def sync_result(self, tournament_id, revision, *, retry=False):
+        with self.db:
+            self.db.execute("UPDATE tournaments SET dirty=?, retry_at=? WHERE id=? AND revision=?",
+                            (int(retry), self.now() + 90 if retry else 0, tournament_id, revision))
+
+    def auto_next(self, tournament_id, enabled):
+        with self.db:
+            self.db.execute("UPDATE tournaments SET auto_next=? WHERE id=?", (enabled, tournament_id))

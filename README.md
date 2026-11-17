@@ -42,6 +42,7 @@ Komendy są zebrane w grupach i dostępne w `/help`. Pozostałe działania obsł
 | Przewodnik i pulpit | `/start` — zasady, ekipy, pomoc i ustawienia powiadomień. `/moje` — prywatna lista Twoich zgłoszeń, bitew w poczekalni i ogłoszeń do potwierdzenia |
 | Ekipy CS2 | `/gramy` — utwórz kartę ekipy lub otwórz ustawienia powiadomień. `/config gramy` — kanał i rola powiadomień |
 | Kalendarz | `/wydarzenia lista`, `/wydarzenia utworz`, `/wydarzenia odwolaj` — zapisy i lista rezerwowa z karty wydarzenia |
+| Turnieje | `/turniej lista`, `/turniej panel`, `/turniej utworz`, `/turniej zamien` i `/config turniej` |
 | Pomysły | `/pomysl dodaj` — publikacja i głosy. `/pomysl kanal` oraz `/pomysl status` — administracja |
 | Muzyka | `/music link`, `/music plik`, `/music kolejka`, `/music pauza`, `/music wznow`, `/music pomin`, `/music stop`, `/music status` — także przyciski odtwarzacza |
 | Ustawienia | `/config setup`, `/config show`, `/config logs`, `/config voice`, `/config oceny`, `/config odczyt`, `/config weryfikacja` — administrator |
@@ -67,6 +68,17 @@ Bot potrzebuje uprawnienia **Zarządzanie rolami**, roli wyżej od nadawanej ora
 - Przykład rekrutacji to `/gramy tryb:Premier miejsca:3 za_minut:30`. Po zapełnieniu składu dołączanie się zamyka. Gdy ktoś się wypisze, miejsce jest ponownie dostępne. Przycisk **Pokój głosowy** prowadzi do pokoju organizatora lub wskazuje kanał wejściowy z `/config voice`. Organizator udostępnia prywatny pokój przez jego panel.
 - Osoba z uprawnieniem **Zarządzanie serwerem** tworzy wydarzenie przez `/wydarzenia utworz`. Podaj termin względny, np. `2h`, albo pełną datę z przesunięciem strefy, np. `2027-01-15T20:00:00+01:00`. `/wydarzenia lista` pokazuje karty dostępne dla danej osoby. Gdy zwolni się miejsce, bot zapisuje pierwszą osobę z rezerwy i próbuje ją powiadomić. Zapisani dostają przypomnienie na PV około 15 min przed startem, jeśli przyjmują wiadomości od bota.
 - Ustaw tekstowy kanał pomysłów lub forum bez wymaganych tagów przez `/pomysl kanal`. Członkowie publikują przez `/pomysl dodaj` i mogą zmienić lub wycofać głos. Administrator używa `/pomysl status`, wybierając status i podając powód. Wdrożenie lub odrzucenie zamyka głosowanie.
+
+## Turnieje CS2
+
+1. Administrator ustawia pulę map dla nowych turniejów przez `/config turniej mapy:Mirage,Inferno,Nuke,Ancient,Dust II,Anubis,Train`. To przykładowa pula. Do wybranej serii BO1, BO3 lub BO5 potrzeba odpowiednio przynajmniej 1, 3 lub 5 map.
+2. `/turniej utworz` publikuje zapisy na wybranym kanale. Wybierz **1v1–5v5** i **BO1/BO3/BO5**. Godziny można podać jako np. `3h` lub `2027-01-15T20:00+01:00`. Przykład pól to `nazwa:Puchar tryb:2v2 format:BO3 start:3h zapisy_do:2h druzyny:8`. Limit to 32 drużyny. Kolejne godziny są oddalone domyślnie o 45, 120 lub 180 minut w zależności od długości serii. Opcja `odstep_min` pozwala ustawić własny odstęp.
+3. Gracze klikają **Moja drużyna**. W 1v1 zapisują się sami. W pozostałych formatach kapitan nazywa drużynę i wybiera zawodników do zaproszenia. Zaproszony akceptuje lub odrzuca zaproszenie na PV. Do drabinki trafiają kompletne drużyny.
+4. Po terminie zapisów bot publikuje drabinkę pojedynczej eliminacji. Administrator może wcześniej zamknąć zapisy w `/turniej panel numer:…`, przesunąć mecz przyciskiem **Zmień termin** i przed pierwszym meczem zamienić drużyny w parach pierwszej rundy przez `/turniej zamien`. Przy liczbie drużyn innej niż potęga dwóch część składów otrzymuje wolny los.
+5. Administrator wybiera gotowy mecz w panelu i klika **Rozpocznij mecz**. Kapitanowie na zmianę banują mapy do rozmiaru serii i ustalają kolejność pozostałych map. Administrator może wykonać turę kapitana. Po każdej mapie wpisuje zwycięstwo przyciskiem drużyny. Może cofnąć ostatnią mapę przed zatwierdzeniem wyniku serii.
+6. Po zatwierdzeniu zwycięzca awansuje. Po ręcznym starcie pierwszego meczu kolejne gotowe mecze domyślnie ruszają o wpisanej godzinie lub zaraz po zakończeniu trwającego meczu, jeśli ich termin już minął. Administrator może zmienić to w panelu przełącznikiem **Auto-start kolejnych**. Karty, składy, veto i wyniki są zapisywane w bazie.
+
+Na kanale turnieju bot potrzebuje dostępu do kanału, wysyłania wiadomości, osadzania linków i czytania historii. Zawodnicy w turnieju drużynowym przyjmują zaproszenia w wiadomościach prywatnych. Mapy i wyniki dotyczą przebiegu turnieju w Discordzie. Administrator zapisuje wyniki z meczów rozegranych w CS2.
 
 ## Muzyka na kanale głosowym
 

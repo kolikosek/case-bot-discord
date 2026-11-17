@@ -213,7 +213,7 @@ class Community(commands.Cog):
             if panel:
                 view.link("Otwórz zgłoszenie", discord_link(guild.id, panel["channel_id"], panel["message_id"]), "🎫")
         embed.add_field(name="🎮 Znajdź ekipę", value="Użyj `/gramy`, aby zebrać drużynę do CS2.", inline=False)
-        embed.add_field(name="📅 Dołącz do wydarzenia", value="Użyj `/wydarzenia lista`, aby zobaczyć terminy i zapisy.", inline=False)
+        embed.add_field(name="📅 Wydarzenia i turnieje", value="Terminy i zapisy znajdziesz w `/wydarzenia lista` lub `/turniej lista`.", inline=False)
         embed.add_field(name="📌 Sprawdź swoje sprawy", value="`/moje` pokaże Twoje zgłoszenia, bitwy i ogłoszenia.", inline=False)
         await reply(interaction, embed=embed, view=view)
 

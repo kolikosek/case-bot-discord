@@ -1,0 +1,73 @@
+import sqlite3
+import unittest
+
+from commands.tournament_bracket import TournamentBracket
+from utils.common import UserError
+from utils.config import open_database
+
+
+class TournamentBracketTests(unittest.TestCase):
+    def setUp(self):
+        self.db = open_database(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE tournaments (id INTEGER PRIMARY KEY, starts_at INTEGER, match_interval INTEGER);
+            CREATE TABLE tournament_teams (id INTEGER PRIMARY KEY, tournament_id INTEGER REFERENCES tournaments(id));
+            INSERT INTO tournaments VALUES (1,1000,300),(2,1000,300);
+            INSERT INTO tournament_teams VALUES (1,1),(2,1),(3,1),(4,1),(5,1),(6,2);
+        """)
+        self.bracket = TournamentBracket(self.db)
+        self.tournament = self.db.execute("SELECT * FROM tournaments WHERE id=1").fetchone()
+
+    def generate(self, teams=range(1, 6)):
+        with self.db:
+            return self.bracket.generate(self.tournament, teams)
+
+    def start(self, match):
+        self.db.execute("UPDATE tournament_matches SET status='live' WHERE id=?", (match["id"],))
+
+    def test_five_teams_with_byes_reach_one_final_and_a_champion(self):
+        rows = self.generate()
+        self.assertEqual([row["winner_id"] for row in rows if row["status"] == "bye"], [1, 2, 3])
+        self.assertTrue(all(row["team_a_id"] or row["team_b_id"] for row in rows[:4]))
+        self.assertEqual([row["scheduled_at"] for row in rows if row["status"] != "bye"], [1000, 1300, 1600, 1900])
+        self.assertIsNone(self.bracket.next_ready(1, now=999))
+        for expected_at in (1000, 1300, 1600, 1900):
+            match = self.bracket.next_ready(1, now=expected_at)
+            self.assertEqual(match["scheduled_at"], expected_at)
+            with self.db:
+                self.start(match)
+                champion = self.bracket.advance(match, match["team_a_id"])
+            self.assertEqual(champion, 1 if expected_at == 1900 else None)
+        self.assertIsNone(self.bracket.next_ready(1))
+        self.assertEqual(self.bracket.matches(1)[-1]["winner_id"], 1)
+
+    def test_swapping_a_bye_moves_its_advancement_before_play(self):
+        rows = self.generate()
+        bye, game = rows[:2]
+        with self.db:
+            self.bracket.swap(1, bye["id"], "a", game["id"], "b")
+        self.assertEqual(self.bracket.get(1, bye["id"])["winner_id"], 5)
+        self.assertEqual(self.bracket.get(1, game["id"])["team_b_id"], 1)
+        self.assertEqual(self.bracket.get(1, rows[4]["id"])["team_a_id"], 5)
+        self.assertEqual(self.bracket.get(1, rows[4]["id"])["scheduled_at"], 1300)
+        with self.db:
+            self.start(game)
+            with self.assertRaisesRegex(UserError, "przed rozpoczęciem"):
+                self.bracket.swap(1, bye["id"], "a", game["id"], "b")
+
+    def test_schedule_respects_dependencies_and_only_one_match_can_be_active(self):
+        with self.assertRaisesRegex(UserError, "należeć"):
+            self.generate([1, 6])
+        self.assertEqual(self.bracket.matches(1), [])
+        rows = self.generate()
+        game, semifinal, other_semifinal = rows[1], rows[4], rows[5]
+        with self.db:
+            with self.assertRaisesRegex(UserError, "przed kolejną rundą"):
+                self.bracket.reschedule(1, game["id"], 1300)
+            with self.assertRaisesRegex(UserError, "po meczach"):
+                self.bracket.reschedule(1, semifinal["id"], 1000)
+            self.assertEqual(self.bracket.reschedule(1, game["id"], 1100)["scheduled_at"], 1100)
+            self.start(game)
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.start(other_semifinal)

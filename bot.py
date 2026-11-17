@@ -17,7 +17,8 @@ EXTENSIONS = ("commands.admin", "commands.giveaway", "commands.economy", "comman
               "commands.battles", "commands.ticket", "commands.server_logs", "commands.temp_voice",
               "commands.casino", "commands.discipline", "commands.reputation", "commands.workshop", "commands.shop",
               "commands.ack_service", "commands.read_confirmations", "commands.music", "commands.verification",
-              "commands.heists", "commands.lfg", "commands.events", "commands.suggestions", "commands.community")
+              "commands.heists", "commands.lfg", "commands.events", "commands.suggestions", "commands.community",
+              "commands.tournaments")
 DEFAULTS = {
     "giveaways_enabled": True,
     "tickets_enabled": True,
@@ -51,7 +52,7 @@ def organize_commands(tree):
     setup = tree.remove_command("setup")
     tree.get_command("config").add_command(setup)
 
-    for name in ("gramy", "start"):
+    for name in ("gramy", "start", "turniej"):
         command = tree.remove_command(f"{name}-ustawienia")
         if command is not None:
             command.name = name

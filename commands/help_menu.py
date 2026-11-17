@@ -19,6 +19,7 @@ LABELS = {
     "start": ("🧭", "Przewodnik po serwerze"), "moje": ("📌", "Moje sprawy"),
     "gramy": ("🎮", "Szukam ekipy"), "wydarzenia": ("📅", "Wydarzenia"),
     "pomysl": ("💡", "Pomysły"),
+    "turniej": ("🏆", "Turnieje"),
 }
 FLAGS = {"giveaway": "giveaways_enabled", "ticket": "tickets_enabled",
          "ekonomia": "economy_enabled", "kasyno": "economy_enabled", "sklep": "economy_enabled",
@@ -42,6 +43,7 @@ HINTS = {
     "gramy": "Wybierz tryb, liczbę wolnych miejsc i godzinę. Bez opcji otworzysz ustawienia powiadomień o ekipach.",
     "wydarzenia": "Zobacz kalendarz i zapisz się z karty wydarzenia. Przy pełnej liście trafisz do rezerwy.",
     "pomysl": "Wyślij pomysł do omówienia. Członkowie głosują pod jego kartą, a administracja ustawia status.",
+    "turniej": "Dołącz na karcie zapisów lub zbierz drużynę. Drabinkę i przyciski organizatora otwiera /turniej panel.",
 }
 
 
