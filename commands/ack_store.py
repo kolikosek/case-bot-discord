@@ -80,6 +80,14 @@ class AckStore:
         row = self.db.execute("SELECT * FROM ack_campaigns WHERE guild_id=? AND message_id=? AND status='active'", (guild_id, message_id)).fetchone()
         return dict(row) if row else None
 
+    def close_read_window(self, guild_id, campaign_id, *, now):
+        with self.db:
+            changed = self.db.execute("""UPDATE ack_campaigns SET read_deadline=MIN(read_deadline,?),next_at=0
+                WHERE guild_id=? AND id=? AND status='active' AND phase='read'""", (now, guild_id, campaign_id)).rowcount
+        if not changed:
+            raise UserError("Pierwsze sprawdzenie zostało już wykonane albo odczyt jest zamknięty.")
+        return self.get(guild_id, campaign_id)
+
     def members(self, campaign_id, status=None):
         where = "campaign_id=?" + (" AND status=?" if status is not None else "")
         args = (campaign_id, status) if status is not None else (campaign_id,)

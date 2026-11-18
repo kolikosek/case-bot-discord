@@ -239,6 +239,12 @@ class ReadConfirmations(commands.Cog):
         require_admin(interaction)
         await self.watcher().show(interaction, page=strona)
 
+    @reads.command(name="sprawdz", description="Sprawdź reakcje od razu i rozpocznij 2-godzinne przypomnienia")
+    @app_commands.describe(numer="Numer aktywnego odczytu z /odczyt lista")
+    async def check_now(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
+        require_admin(interaction)
+        await self.watcher().check_now(interaction, numer)
+
     @reads.command(name="anuluj", description="Anuluj śledzenie ogłoszenia i dalsze konsekwencje")
     async def cancel(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
         require_admin(interaction)

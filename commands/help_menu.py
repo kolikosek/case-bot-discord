@@ -35,7 +35,7 @@ HINTS = {
     "ticket": "Nowe zgłoszenie otwierasz przyciskiem w panelu ticketów. Zarządzanie rozmową jest w panelu danego zgłoszenia.",
     "music": "Najpierw wejdź na zwykły kanał głosowy. Dodaj YouTube, link HTTPS do MP3 lub plik MP3. Panel obsługuje pauzę, wznowienie, pomijanie i stop.",
     "giveaway": "Udział bierzesz przyciskiem w wiadomości konkursu. Organizator ustawia nagrodę, czas i warunki w komendzie lub formularzu.",
-    "odczyt": "Uczestnicy mają 24 godziny na reakcję, a po przypomnieniu PV dodatkowe 2 godziny. Administrator konfiguruje rangi przez /config odczyt.",
+    "odczyt": "Domyślnie uczestnicy mają 24 godziny na reakcję. Użyj /odczyt sprawdz, aby zakończyć czekanie wcześniej. Po przypomnieniu nadal są 2 godziny.",
     "ocena": "Administrator przyznaje plus lub minus z powodem. Rangi i awanse wynikają z konfiguracji systemu ocen.",
     "config": "Te komendy są dla administratorów. Ustawienia obowiązują na bieżącym serwerze.",
     "start": "Otwórz zasady, pomoc, kanał ekip i preferencje powiadomień.",

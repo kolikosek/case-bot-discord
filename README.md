@@ -38,7 +38,7 @@ Komendy są zebrane w grupach i dostępne w `/help`. Pozostałe działania obsł
 | Kasyno | `/kasyno` — dziesięć gier w prywatnym panelu |
 | Napady | `/ekonomia` → **Napady** — osiem miejsc z minigrami i łupem w monetach |
 | Oceny graczy | `/ocena gracz:osoba typ:Plus powod:tekst` lub `typ:Minus` — tylko administrator |
-| Potwierdzenia ogłoszeń | `/odczyt start`, `/odczyt lista`, `/odczyt anuluj` — tylko administrator |
+| Potwierdzenia ogłoszeń | `/odczyt start`, `/odczyt lista`, `/odczyt sprawdz`, `/odczyt anuluj` — tylko administrator |
 | Przewodnik i pulpit | `/start` — zasady, ekipy, pomoc i ustawienia powiadomień. `/moje` — prywatna lista Twoich zgłoszeń, bitew w poczekalni i ogłoszeń do potwierdzenia |
 | Ekipy CS2 | `/gramy` — utwórz kartę ekipy lub otwórz ustawienia powiadomień. `/config gramy` — kanał i rola powiadomień |
 | Kalendarz | `/wydarzenia lista`, `/wydarzenia utworz`, `/wydarzenia odwolaj` — zapisy i lista rezerwowa z karty wydarzenia |
@@ -392,7 +392,7 @@ Opcja `rola` ogranicza odbiorców do wybranej roli. Bez niej bot obejmuje człon
 - Każda przypomniana osoba ma **kolejne 2 godziny od rzeczywistej próby wysłania przypomnienia**. Restart lub dłuższa przerwa bota nie skraca tego czasu. Gdy PV jest zablokowane, stan zostaje zapisany, a publiczne oznaczenie na kanale raportów pozostaje powiadomieniem; termin nadal biegnie od próby wysłania PV.
 - Po tych 2 godzinach bot ponownie sprawdza reakcje. Osoba nadal bez potwierdzenia otrzymuje warn; raport z oznaczeniem pokazuje, czy naliczono warn, minus lub degradację. Jeśli Discord odmówi zmiany rangi, raport i stan wskazują oczekującą realizację zamiast udawać zakończoną zmianę.
 
-`/odczyt lista` pokazuje identyfikatory, terminy i stan ogłoszeń, po pięć na stronę. Kolejne strony wybierasz parametrem `strona`, np. `/odczyt lista strona:2`. `/odczyt anuluj numer:ID` zatrzymuje dalsze przypomnienia i konsekwencje danego ogłoszenia; nie usuwa już naliczonych wpisów. Każde śledzone ogłoszenie może naliczyć danej osobie tylko jeden warn.
+`/odczyt lista` pokazuje identyfikatory, terminy i stan ogłoszeń, po pięć na stronę. Kolejne strony wybierasz parametrem `strona`, np. `/odczyt lista strona:2`. Użyj `/odczyt sprawdz numer:ID`, aby od razu sprawdzić reakcje w aktywnym odczycie. Osoby bez reakcji mają pełne **2 godziny** od próby wysłania przypomnienia na PV. `/odczyt anuluj numer:ID` zatrzymuje dalsze przypomnienia i konsekwencje danego ogłoszenia. Każde śledzone ogłoszenie może naliczyć danej osobie tylko jeden warn.
 
 Obsługa terminów działa co minutę i przetwarza przypomnienia oraz konsekwencje partiami. Przy dużej liczbie odbiorców wysyłka potrwa dłużej; każda osoba otrzymuje własne pełne okno dwóch godzin. W treści ogłoszenia poinformuj członków, że wymagane jest potwierdzenie wskazaną reakcją.
 

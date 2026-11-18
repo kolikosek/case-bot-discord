@@ -9,6 +9,7 @@ import discord
 
 from commands.ack_service import Acknowledgements, emoji_key
 from commands.ack_store import AckStore, GRACE_SECONDS, READ_SECONDS
+from utils.common import UserError
 from utils.config import open_database
 
 
@@ -118,6 +119,37 @@ class AcknowledgementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.discipline.events), 1)
         self.assertEqual(len(self.sends), 2)
         self.assertEqual(self.cog.store.counts(campaign["id"]), {"ack": 1, "punished": 1})
+
+    async def test_check_now_skips_initial_wait_and_preserves_full_reminder_window(self):
+        campaign = self.create()
+        campaign_id = campaign["id"]
+        self.reactors[discord.ReactionType.normal].add(11)
+        self.stamp += 60
+        self.assertLess(self.stamp, campaign["read_deadline"])
+
+        await self.cog.check_now(self.interaction(), campaign_id)
+
+        current = self.cog.store.get(1, campaign_id)
+        self.assertEqual(current["phase"], "grace")
+        self.assertEqual(self.cog.store.counts(campaign_id), {"ack": 1, "reminded": 1})
+        self.assertEqual([report["content"] for report in self.sends], ["<@10>"])
+        self.members[10].send.assert_awaited_once()
+        self.members[11].send.assert_not_awaited()
+        deadline = self.cog.store.members(campaign_id, "reminded")[0]["grace_deadline"]
+        self.assertEqual(deadline, self.stamp + GRACE_SECONDS)
+
+        self.stamp = deadline - 1
+        with self.assertRaises(UserError):
+            await self.cog.check_now(self.interaction(), campaign_id)
+        self.assertEqual(self.cog.store.members(campaign_id, "reminded")[0]["grace_deadline"], deadline)
+        await self.cog.process(current)
+        self.assertFalse(self.discipline.events)
+
+        self.stamp = deadline
+        await self.cog.process(current)
+        self.assertEqual(len(self.discipline.events), 1)
+        self.assertEqual(self.cog.store.counts(campaign_id), {"ack": 1, "punished": 1})
+        self.members[10].send.assert_awaited_once()
 
     async def test_offline_late_reminder_and_blocked_dm_still_get_fresh_two_hours_after_restart(self):
         campaign = self.create((10,))

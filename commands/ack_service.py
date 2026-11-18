@@ -261,6 +261,24 @@ class Acknowledgements(commands.Cog):
         self.cancel_campaign(interaction.guild_id, campaign_id)
         await reply(interaction, f"✅ Sprawdzanie **#{campaign_id}** anulowane. Pozostałe osoby nie dostaną kar z tego sprawdzenia.")
 
+    async def check_now(self, interaction, campaign_id):
+        if not admin(interaction):
+            raise UserError("Sprawdzanie odczytu uruchamia administrator.")
+        await defer(interaction)
+        campaign = self.store.get(interaction.guild_id, campaign_id)
+        await self.process(campaign, early=True)
+        updated = self.store.get(interaction.guild_id, campaign_id)
+        if updated["status"] == "finished":
+            notice = "Sprawdzanie zakończone. Nie ma już osób oczekujących na reakcję."
+        elif updated["status"] == "cancelled":
+            notice = "Sprawdzanie zostało anulowane. Szczegóły znajdziesz w `/odczyt lista`."
+        elif updated["phase"] == "read" or updated["last_error"]:
+            notice = ("Termin skrócony. Bot nie dokończył sprawdzania w tej próbie. "
+                      "Stan znajdziesz w `/odczyt lista`. Każdy nadal ma 2 godziny od próby wysłania przypomnienia.")
+        else:
+            notice = "Uruchomiono przypomnienia. Każdy bez reakcji ma **2 godziny** od próby wysłania przypomnienia na PV."
+        await reply(interaction, f"📣 **Odczyt #{campaign_id}** · {notice}")
+
     async def publish_reports(self, guild, campaign):
         reports = self.store.reports(campaign["id"], now=self.now())
         if self.store.get(campaign["guild_id"], campaign["id"])["status"] == "cancelled":
@@ -301,13 +319,15 @@ class Acknowledgements(commands.Cog):
                 self.store.error(campaign["id"], "Raport nie został potwierdzony. Sprawdź dostęp bota do kanału raportów.", now=self.now())
                 log_error(LOG, "Nie udało się wysłać raportu odczytania", error)
 
-    async def process(self, campaign):
+    async def process(self, campaign, *, early=False):
         task = asyncio.current_task()
         self.jobs.add(task)
         try:
             async with self.lock(campaign["id"]):
                 self.ensure_open()
                 campaign = self.store.get(campaign["guild_id"], campaign["id"])
+                if early:
+                    campaign = self.store.close_read_window(campaign["guild_id"], campaign["id"], now=self.now())
                 self.reconcile_events(campaign)
                 guild = self.bot.get_guild(campaign["guild_id"])
                 if guild is None:
