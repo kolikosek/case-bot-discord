@@ -1,7 +1,7 @@
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from commands.tournament_ui import TournamentAdminView
 from commands.tournaments import Tournaments
@@ -46,37 +46,44 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         with self.db:
             self.db.execute("UPDATE tournament_checkin SET confirmed_a=1,confirmed_b=1 WHERE match_id=?", (match_id,))
 
-    async def test_both_captains_are_required_and_next_match_waits_for_previous(self):
-        event = self.create(4)
+    async def test_two_matches_can_play_and_third_starts_after_a_slot_frees(self):
+        event = self.create(8)
         event_id = event["id"]
         await self.cog.close_signup(1, event_id)
-        first, second, final = self.cog.bracket.matches(event_id)
+        first, second, third, *_ = self.cog.bracket.matches(event_id)
         self.now = first["scheduled_at"]
-        self.assertFalse(await self.cog.start_due(self.cog.store.by_id(event_id)))
-        self.assertIsNone(await self.cog.start_match(1, event_id, first["id"]))
-        self.confirm_both(first["id"])
-        await self.cog.try_ready(event_id, first["id"])
-        with self.assertRaises(UserError):
-            await self.cog.start_match(1, event_id, second["id"])
-        self.finalize(event_id, first["id"])
-        await self.cog.after_result(event_id)
-        self.assertEqual(self.cog.bracket.get(event_id, second["id"])["status"], "ready")
-        self.now = final["scheduled_at"]
         self.assertFalse(await self.cog.start_due(self.cog.store.by_id(event_id)))
         self.confirm_both(second["id"])
         self.assertTrue(await self.cog.start_due(self.cog.store.by_id(event_id)))
-        self.assertEqual(self.cog.bracket.get(event_id, second["id"])["status"], "live")
-        self.finalize(event_id, second["id"])
-        await self.cog.after_result(event_id)
-        self.assertEqual(self.cog.bracket.get(event_id, final["id"])["status"], "ready")
-        self.confirm_both(final["id"])
-        await self.cog.try_ready(event_id, final["id"])
-        self.assertEqual(self.cog.bracket.get(event_id, final["id"])["status"], "live")
-        self.finalize(event_id, final["id"])
-        await self.cog.after_result(event_id)
-        finished = self.cog.store.by_id(event_id)
-        self.assertEqual(finished["status"], "finished")
-        self.assertEqual(finished["champion_team_id"], first["team_a_id"])
+        self.assertEqual([row["id"] for row in self.cog.bracket.active(event_id)], [second["id"]])
+        self.assertIsNone(await self.cog.start_match(1, event_id, first["id"]))
+        self.confirm_both(first["id"])
+        await self.cog.try_ready(event_id, first["id"])
+        self.assertEqual({row["id"] for row in self.cog.bracket.active(event_id)}, {first["id"], second["id"]})
+
+        member_id = self.cog.match.teams(second)[0]["captain_id"]
+        channel = SimpleNamespace(permissions_for=lambda _: SimpleNamespace(view_channel=True))
+        interaction = SimpleNamespace(guild_id=1, user=SimpleNamespace(id=member_id),
+                                      guild=SimpleNamespace(get_channel=lambda _: channel),
+                                      permissions=SimpleNamespace(administrator=False))
+        with patch.object(self.cog.lobby, "thread_id", side_effect=lambda match_id: 200 + match_id), \
+             patch("commands.tournaments.reply", new_callable=AsyncMock) as send:
+            await self.cog.panel.callback(self.cog, interaction, event_id)
+        links = [item.url for item in send.await_args.kwargs["view"].children]
+        self.assertEqual(links, [f"https://discord.com/channels/1/{200 + second['id']}"])
+
+        self.now = third["scheduled_at"]
+        self.assertFalse(await self.cog.start_due(self.cog.store.by_id(event_id)))
+        self.confirm_both(third["id"])
+        await self.cog.try_ready(event_id, third["id"])
+        self.assertEqual(self.cog.bracket.get(event_id, third["id"])["status"], "ready")
+        with self.assertRaisesRegex(UserError, "dwa mecze"):
+            await self.cog.start_match(1, event_id, third["id"])
+        self.finalize(event_id, first["id"])
+        await self.cog.after_result(event_id, first["id"])
+        self.assertEqual({row["id"] for row in self.cog.bracket.active(event_id)}, {second["id"], third["id"]})
+        self.cog.lobby.close.assert_awaited_once()
+        self.assertEqual(self.cog.lobby.close.await_args.args[1]["id"], first["id"])
 
     async def test_maximum_bracket_and_administration_menu_fit_discord(self):
         event = self.create(32)

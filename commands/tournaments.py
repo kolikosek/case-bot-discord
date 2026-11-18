@@ -76,11 +76,13 @@ class Tournaments(commands.Cog):
     def render_bracket(self, tournament):
         tournament_id = tournament["id"]
         matches = self.bracket.matches(tournament_id)
-        active = next((match for match in matches if match["status"] in {"veto", "live"}), None)
-        channel_id = self.lobby.channel_id(tournament, active) if active else None
+        public_match_ids = {
+            match["id"] for match in matches if match["status"] in {"veto", "live"}
+            and self.lobby.channel_id(tournament, match) == tournament["channel_id"]
+        }
         return bracket_embed(tournament, matches, self.team_names(tournament_id),
                              placements=self.bracket.placements(tournament_id),
-                             active_public=channel_id == tournament["channel_id"])
+                             public_match_ids=public_match_ids)
 
     def render_public(self, tournament):
         tournament_id = tournament["id"]
@@ -160,29 +162,24 @@ class Tournaments(commands.Cog):
             match = self.bracket.get(tournament_id, match_id)
             if tournament["status"] not in {"scheduled", "running"} or match["status"] != "ready":
                 raise UserError("Wybierz gotowy mecz w otwartym turnieju.")
-            candidate = self.upcoming(tournament_id)
-            if self.active_match(tournament_id):
-                raise UserError("Najpierw zakończ trwający mecz.")
-            if candidate and candidate["id"] != match_id and self.readiness.opened(candidate["id"]):
-                raise UserError("Inny mecz ma już ręcznie otwartą gotowość. Zmień jego termin albo dokończ odprawę.")
+            self.bracket.check_start_capacity(match)
             await self.readiness.prepare(tournament, match, manual=True)
-            result = None
-            if self.readiness.can_start(tournament, match, now=self.store.now()):
-                result = await self.begin_ready(tournament, match)
+            result = await self.start_confirmed(tournament, match)
             await self.sync_public(self.store.get(guild_id, tournament_id))
             return result
 
-    def active_match(self, tournament_id):
-        return self.bot.db.execute("""SELECT * FROM tournament_matches
-            WHERE tournament_id=? AND status IN ('veto','live')""", (tournament_id,)).fetchone()
-
     def upcoming(self, tournament_id):
-        matches = self.bracket.matches(tournament_id)
-        candidates = [match for match in matches if match["status"] == "ready"]
-        return min(candidates, key=lambda row: (not self.readiness.opened(row["id"]), row["scheduled_at"], row["id"]),
-                   default=None)
+        return sorted((match for match in self.bracket.matches(tournament_id) if match["status"] == "ready"),
+                      key=lambda row: (not self.readiness.opened(row["id"]), row["scheduled_at"], row["id"]))
 
-    async def begin_ready(self, tournament, match):
+    async def start_confirmed(self, tournament, match):
+        if (not (tournament["auto_next"] or self.readiness.opened(match["id"]))
+                or not self.readiness.can_start(tournament, match, now=self.store.now())):
+            return None
+        try:
+            self.bracket.check_start_capacity(match)
+        except UserError:
+            return None  # The confirmed check-in stays ready for a free slot.
         await self.lobby.ensure(tournament, match)
         result = await self.match.start(tournament["guild_id"], tournament["id"], match["id"])
         await self.readiness.close(tournament, match)
@@ -193,13 +190,8 @@ class Tournaments(commands.Cog):
             tournament = self.store.by_id(tournament_id)
             if tournament is None or tournament["status"] not in {"scheduled", "running"}:
                 return
-            candidate = self.upcoming(tournament_id)
-            if not candidate or candidate["id"] != match_id or self.active_match(tournament_id):
-                return
-            if (tournament["auto_next"] or self.readiness.opened(match_id)) and self.readiness.can_start(
-                tournament, candidate, now=self.store.now()
-            ):
-                await self.begin_ready(tournament, candidate)
+            candidate = self.bracket.get(tournament_id, match_id)
+            if await self.start_confirmed(tournament, candidate) is not None:
                 await self.sync_public(self.store.by_id(tournament_id))
 
     async def reschedule(self, guild_id, tournament_id, match_id, scheduled_at):
@@ -239,16 +231,14 @@ class Tournaments(commands.Cog):
         if tournament["status"] not in {"scheduled", "running"}:
             return False
         tournament_id = tournament["id"]
-        match = self.upcoming(tournament_id)
         now = self.store.now()
-        if match is None or (match["scheduled_at"] > now + CHECK_IN_SECONDS and not self.readiness.opened(match["id"])):
-            return False
-        await self.readiness.prepare(tournament, match)
-        enabled = tournament["auto_next"] or self.readiness.opened(match["id"])
-        if not enabled or self.active_match(tournament_id) or not self.readiness.can_start(tournament, match, now=now):
-            return False
-        await self.begin_ready(tournament, match)
-        return True
+        started = False
+        for match in self.upcoming(tournament_id):
+            if match["scheduled_at"] <= now + CHECK_IN_SECONDS or self.readiness.opened(match["id"]):
+                await self.readiness.prepare(tournament, match)
+                if await self.start_confirmed(tournament, match) is not None:
+                    started = True
+        return started
 
     async def after_result(self, tournament_id, match_id=None):
         async with self.lock(tournament_id):
@@ -330,7 +320,7 @@ class Tournaments(commands.Cog):
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(nazwa="Nazwa turnieju", tryb="Liczba graczy w drużynie", format="Długość serii map",
                            start="Np. 2h lub 2027-01-15T20:00+01:00", zapisy_do="Koniec zapisów, zwykle 10 minut przed startem",
-                           druzyny="Maksymalna liczba drużyn", odstep_min="Odstęp między godzinami meczów",
+                           druzyny="Maksymalna liczba drużyn", odstep_min="Odstęp między blokami meczów",
                            kanal="Kanał paneli, domyślnie bieżący", auto="Uruchamiaj mecze po potwierdzeniu obu kapitanów",
                            rundy="Np. r1=BO1,polfinal=BO3,final=BO5",
                            trzecie_miejsce="Zaplanuj mecz przegranych półfinalistów")
@@ -401,13 +391,16 @@ class Tournaments(commands.Cog):
         view = discord.ui.View()
         if tournament["message_id"]:
             view.add_item(discord.ui.Button(label="Otwórz panel turnieju", url=link(tournament, tournament["message_id"])))
-        active = self.active_match(numer)
-        thread_id = self.lobby.thread_id(active["id"]) if active else None
-        if thread_id and self.bot.db.execute("""SELECT 1 FROM tournament_team_members
-            WHERE tournament_id=? AND user_id=? AND team_id IN (?,?)""",
-            (numer, interaction.user.id, active["team_a_id"], active["team_b_id"])).fetchone():
-            view.add_item(discord.ui.Button(label="Otwórz prywatne lobby",
-                url=f"https://discord.com/channels/{tournament['guild_id']}/{thread_id}"))
+        team = self.teams.team_for(numer, interaction.user.id)
+        if team is not None:
+            for match in self.bracket.active(numer):
+                if team["id"] not in (match["team_a_id"], match["team_b_id"]):
+                    continue
+                thread_id = self.lobby.thread_id(match["id"])
+                if thread_id:
+                    view.add_item(discord.ui.Button(label=f"Prywatne lobby · mecz #{match['id']}",
+                        url=f"https://discord.com/channels/{tournament['guild_id']}/{thread_id}"))
+                break
         embed = self.render_bracket(tournament) if tournament["status"] != "signup" else self.render_public(tournament)[0]
         await reply(interaction, embed=embed, view=view if view.children else None)
 
@@ -488,9 +481,6 @@ class Tournaments(commands.Cog):
             tournament = self.store.get(interaction.guild_id, numer)
             if tournament["status"] not in {"scheduled", "running"}:
                 raise UserError("Walkower jest dostępny w otwartym turnieju.")
-            active = self.active_match(numer)
-            if active and active["id"] != mecz:
-                raise UserError("Najpierw zakończ obecnie rozgrywany mecz.")
             async with self.match.lock(mecz):
                 match = self.bracket.get(numer, mecz)
                 with self.bot.db:

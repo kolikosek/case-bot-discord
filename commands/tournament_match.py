@@ -256,9 +256,7 @@ class TournamentMatches:
             match = self.cog.bracket.get(tournament_id, match_id)
             if tournament["status"] not in ("scheduled", "running") or match["status"] != "ready":
                 raise UserError("Ten mecz nie jest gotowy. Zaczekaj na zamknięcie zapisów i wyniki wcześniejszych spotkań.")
-            if self.db.execute("SELECT 1 FROM tournament_matches WHERE tournament_id=? AND status IN ('veto','live')",
-                               (tournament_id,)).fetchone():
-                raise UserError("Najpierw zakończ lub zatwierdź wynik trwającego meczu.")
+            self.cog.bracket.check_start_capacity(match)
             pool = json.loads(tournament["maps_json"])
             best_of = match_best_of(tournament, match)
             if len(pool) < best_of:

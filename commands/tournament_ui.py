@@ -7,7 +7,7 @@ import discord
 from utils.common import SafeModal, SafeView, UserError, admin, reply
 from utils.style import DANGER, SUCCESS, WARNING, card
 from .giveaway import parse_date
-from .tournament_bracket import match_best_of
+from .tournament_bracket import MAX_ACTIVE_MATCHES, match_best_of, share_team
 
 
 SECTION = "Turnieje"
@@ -74,7 +74,7 @@ def participant(match, side, names, limit=45):
     return f"{source_name} #{source}" if source is not None else "Wolny los"
 
 
-def bracket_embed(tournament, matches, names, *, placements, active_public):
+def bracket_embed(tournament, matches, names, *, placements, public_match_ids=()):
     status, colour = TOURNAMENT_STATUS[tournament["status"]]
     embed = card(SECTION, title=f"🗓️ Drabinka · {tournament['name']}", description=status, colour=colour)
     if not matches:
@@ -106,10 +106,16 @@ def bracket_embed(tournament, matches, names, *, placements, active_public):
         for offset in range(0, len(lines), 4):
             embed.add_field(name=label if offset == 0 else f"{label} · cd.",
                             value="\n".join(lines[offset:offset + 4]), inline=False)
-    active = next((row for row in matches if row["status"] in {"veto", "live"}), None)
-    if active and active["message_id"] and active_public:
-        embed.add_field(name="🎮 Aktualny mecz",
-                        value=f"[Przejdź do panelu #{active['id']}]({link(tournament, active['message_id'])})")
+    active_lines = []
+    for match in matches:
+        if match["status"] not in {"veto", "live"}:
+            continue
+        label = f"Mecz #{match['id']}"
+        if match["id"] in public_match_ids and match["message_id"]:
+            label = f"[{label}]({link(tournament, match['message_id'])})"
+        active_lines.append(f"{label} · {MATCH_STATUS[match['status']]}")
+    if active_lines:
+        embed.add_field(name="🎮 Aktywne mecze", value="\n".join(active_lines), inline=False)
     podium = [f"{medal} {safe_name(names.get(team_id, 'Drużyna'))}"
               for medal, team_id in zip(("🥇", "🥈", "🥉"), placements, strict=True) if team_id]
     if podium:
@@ -183,12 +189,15 @@ class TournamentAdminView(SafeView):
             selected = next((row for row in editable if row["status"] == "ready"), next(iter(editable), None))
             self.selected = selected["id"] if selected else None
         status = tournament["status"]
-        active = next((row for row in matches if row["status"] in {"veto", "live"}), None)
+        active = [row for row in matches if row["status"] in {"veto", "live"}]
         embed = card(SECTION, title=f"🎛️ Zarządzaj turniejem #{self.tournament_id}",
                      description=f"**{safe_name(tournament['name'], 80)}**\n{TOURNAMENT_STATUS[status][0]}")
         self.close_signup.disabled = status != "signup"
-        self.start_match.disabled = status not in {"scheduled", "running"} or active is not None or (
-            selected is None or selected["status"] != "ready")
+        self.start_match.disabled = (
+            status not in {"scheduled", "running"} or len(active) >= MAX_ACTIVE_MATCHES
+            or selected is None or selected["status"] != "ready"
+            or any(share_team(selected, match) for match in active)
+        )
         self.edit_time.disabled = selected is None or status not in {"scheduled", "running"}
         self.toggle_auto.disabled = status not in {"scheduled", "running"}
         self.toggle_auto.label = "Auto-start kolejnych: włączony" if tournament["auto_next"] else "Auto-start kolejnych: wyłączony"
@@ -209,11 +218,17 @@ class TournamentAdminView(SafeView):
             if selected["status"] == "ready":
                 a_ready, b_ready = self.cog.readiness.confirmed(self.selected)
                 embed.add_field(name="Gotowość kapitanów", value=f"A {'✅' if a_ready else '⏳'} · B {'✅' if b_ready else '⏳'}")
-        if active:
-            channel_id = self.cog.lobby.channel_id(tournament, active)
-            active_text = (f"[Otwórz mecz #{active['id']}]({link(tournament, active['message_id'], channel_id=channel_id)})"
-                           if active["message_id"] else "Bot publikuje panel.")
-            embed.add_field(name="🎮 Aktualny mecz", value=active_text, inline=False)
+        if status in {"scheduled", "running"}:
+            active_lines = []
+            for match in active:
+                channel_id = self.cog.lobby.channel_id(tournament, match)
+                label = f"Mecz #{match['id']}"
+                if match["message_id"]:
+                    label = f"[{label}]({link(tournament, match['message_id'], channel_id=channel_id)})"
+                name = f"{participant(match, 'a', names)} – {participant(match, 'b', names)}"
+                active_lines.append(f"{label} · {safe_name(name, 92)} · {MATCH_STATUS[match['status']]}")
+            embed.add_field(name=f"🎮 Aktywne mecze · {len(active)}/{MAX_ACTIVE_MATCHES}",
+                            value="\n".join(active_lines) or "Obecnie żaden mecz nie trwa.", inline=False)
         if tournament["bracket_message_id"]:
             self.add_item(discord.ui.Button(label="Publiczna drabinka", url=link(tournament, tournament["bracket_message_id"]), row=4))
         return embed

@@ -52,8 +52,8 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_bo3_veto_permissions_undo_and_winner_advancement(self):
         self.runtime.begin(1, self.tournament_id, self.match_id)
         self.assertEqual(self.store.by_id(self.tournament_id)["status"], "running")
-        with self.assertRaisesRegex(UserError, "trwającego meczu"):
-            self.runtime.begin(1, self.tournament_id, self.other["id"])
+        self.runtime.begin(1, self.tournament_id, self.other["id"])
+        self.assertEqual(len(self.bracket.active(self.tournament_id)), 2)
         with self.db:
             self.db.execute("UPDATE tournament_matches SET message_id=20 WHERE id=?", (self.match_id,))
         first, second = (team["captain_id"] for team in self.runtime.teams(self.row()))
@@ -96,6 +96,8 @@ class TournamentMatchTests(unittest.IsolatedAsyncioTestCase):
                                       current["revision"], "finish", None)
         self.cog.after_result.assert_awaited_once_with(self.tournament_id, self.match_id)
         self.assertEqual(self.row()["status"], "finished")
+        other = self.bracket.get(self.tournament_id, self.other["id"])
+        self.assertEqual((other["status"], other["score_a"], other["score_b"]), ("veto", 0, 0))
         self.assertEqual(self.bracket.get(self.tournament_id, self.final["id"])["team_a_id"], current["team_a_id"])
 
     async def test_missing_panel_is_republished_from_saved_match(self):

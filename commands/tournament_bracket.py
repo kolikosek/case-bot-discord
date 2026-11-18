@@ -8,6 +8,7 @@ from utils.common import UserError, migrate
 from .tournament_store import ROUND_SELECTORS, validate_round_formats
 
 
+MAX_ACTIVE_MATCHES = 2
 SCHEMA = """
 CREATE TABLE tournament_matches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,6 +40,18 @@ CREATE TABLE tournament_matches (
 CREATE UNIQUE INDEX tournament_one_active ON tournament_matches(tournament_id)
     WHERE status IN ('veto','live');
 CREATE INDEX tournament_match_schedule ON tournament_matches(tournament_id, status, scheduled_at);
+"""
+
+ACTIVE_MATCH_CONSTRAINT = f"""
+    SELECT CASE WHEN (
+        SELECT COUNT(*) FROM tournament_matches
+        WHERE tournament_id=NEW.tournament_id AND id IS NOT NEW.id AND status IN ('veto','live')
+    ) >= {MAX_ACTIVE_MATCHES} THEN RAISE(ABORT, 'tournament active match limit') END;
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM tournament_matches
+        WHERE tournament_id=NEW.tournament_id AND id IS NOT NEW.id AND status IN ('veto','live')
+            AND (team_a_id IN (NEW.team_a_id, NEW.team_b_id) OR team_b_id IN (NEW.team_a_id, NEW.team_b_id))
+    ) THEN RAISE(ABORT, 'tournament team already in active match') END;
 """
 
 ROUND_ALIASES = {
@@ -89,6 +102,11 @@ def other_team(match, winner_id):
     return match["team_b_id"] if winner_id == match["team_a_id"] else match["team_a_id"]
 
 
+def share_team(first, second):
+    teams = (second["team_a_id"], second["team_b_id"])
+    return any(first[side] is not None and first[side] in teams for side in ("team_a_id", "team_b_id"))
+
+
 def seeded_order(size):
     """Układa rozstawienie tak, aby najwyższe numery miały najniższe jako rywali."""
     order = [1, 2]
@@ -114,6 +132,20 @@ class TournamentBracket:
             ALTER TABLE tournament_matches ADD COLUMN forfeit_reason TEXT;
             CREATE UNIQUE INDEX tournament_one_bronze ON tournament_matches(tournament_id) WHERE kind='bronze';
         """)
+        migrate(db, "tournament_bracket", 4, f"""
+            DROP INDEX tournament_one_active;
+            CREATE TRIGGER tournament_active_match_insert BEFORE INSERT ON tournament_matches
+            WHEN NEW.status IN ('veto','live')
+            BEGIN
+                {ACTIVE_MATCH_CONSTRAINT}
+            END;
+            CREATE TRIGGER tournament_active_match_update
+            BEFORE UPDATE OF tournament_id, status, team_a_id, team_b_id ON tournament_matches
+            WHEN NEW.status IN ('veto','live')
+            BEGIN
+                {ACTIVE_MATCH_CONSTRAINT}
+            END;
+        """)
 
     def get(self, tournament_id, match_id):
         match = self.db.execute(
@@ -127,6 +159,19 @@ class TournamentBracket:
         return self.db.execute(
             "SELECT * FROM tournament_matches WHERE tournament_id=? ORDER BY round_no, slot", (tournament_id,)
         ).fetchall()
+
+    def active(self, tournament_id):
+        return self.db.execute(
+            """SELECT * FROM tournament_matches WHERE tournament_id=? AND status IN ('veto','live')
+               ORDER BY started_at,id""", (tournament_id,),
+        ).fetchall()
+
+    def check_start_capacity(self, match):
+        active = self.active(match["tournament_id"])
+        if len(active) >= MAX_ACTIVE_MATCHES:
+            raise UserError("W turnieju trwają już dwa mecze. Zakończ jeden, aby otworzyć kolejny.")
+        if any(share_team(match, current) for current in active):
+            raise UserError("Jedna z drużyn tego meczu gra już w innym spotkaniu.")
 
     def next_ready(self, tournament_id, now=None):
         return self.db.execute(
@@ -156,6 +201,7 @@ class TournamentBracket:
         matches_in_round = size // 2
         while matches_in_round:
             current = []
+            games_in_slot = 0
             for index in range(matches_in_round):
                 source_a = source_b = None
                 winner = None
@@ -176,7 +222,12 @@ class TournamentBracket:
                 )
                 current.append((cursor.lastrowid, winner))
                 if winner is None:
-                    scheduled += tournament["match_interval"]
+                    games_in_slot += 1
+                    if games_in_slot == MAX_ACTIVE_MATCHES:
+                        scheduled += tournament["match_interval"]
+                        games_in_slot = 0
+            if games_in_slot:
+                scheduled += tournament["match_interval"]
             previous = current
             round_no += 1
             matches_in_round //= 2
@@ -209,10 +260,6 @@ class TournamentBracket:
                    VALUES (?,?,2,?,?,'waiting',?,'bronze')""",
                 (tournament["id"], final["round_no"], final["source_a_id"], final["source_b_id"],
                  final["scheduled_at"]),
-            )
-            self.db.execute(
-                "UPDATE tournament_matches SET scheduled_at=scheduled_at+?,revision=revision+1 WHERE id=?",
-                (tournament["match_interval"], final["id"]),
             )
         elif not enabled and bronze is not None:
             if final["scheduled_at"] - bronze["scheduled_at"] == tournament["match_interval"]:
@@ -294,11 +341,10 @@ class TournamentBracket:
         reason = reason.strip()
         if not 1 <= len(reason) <= 300:
             raise UserError("Podaj powód walkowera o długości od 1 do 300 znaków.")
-        started = self.db.execute("""SELECT 1 FROM tournament_matches
-            WHERE tournament_id=? AND id<>? AND status IN ('veto','live')""",
-                                  (match["tournament_id"], match["id"])).fetchone()
-        if started is not None:
-            raise UserError("Najpierw zakończ aktualnie rozgrywany mecz.")
+        current = self.get(match["tournament_id"], match["id"])
+        if any(active["id"] != current["id"] and share_team(current, active)
+               for active in self.active(current["tournament_id"])):
+            raise UserError("Jedna z drużyn tego meczu gra już w innym spotkaniu.")
         return self.finish(match, winner_team_id, reason=reason)
 
     def finish(self, match, winner_team_id, *, reason=None):

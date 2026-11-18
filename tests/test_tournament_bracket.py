@@ -34,15 +34,15 @@ class TournamentBracketTests(unittest.TestCase):
         rows = self.generate()
         self.assertEqual([row["winner_id"] for row in rows if row["status"] == "bye"], [1, 2, 3])
         self.assertTrue(all(row["team_a_id"] or row["team_b_id"] for row in rows[:4]))
-        self.assertEqual([row["scheduled_at"] for row in rows if row["status"] != "bye"], [1000, 1300, 1600, 1900])
+        self.assertEqual([row["scheduled_at"] for row in rows if row["status"] != "bye"], [1000, 1300, 1300, 1600])
         self.assertIsNone(self.bracket.next_ready(1, now=999))
-        for expected_at in (1000, 1300, 1600, 1900):
+        for expected_at in (1000, 1300, 1300, 1600):
             match = self.bracket.next_ready(1, now=expected_at)
             self.assertEqual(match["scheduled_at"], expected_at)
             with self.db:
                 self.start(match)
                 champion = self.bracket.advance(match, match["team_a_id"])
-            self.assertEqual(champion, 1 if expected_at == 1900 else None)
+            self.assertEqual(champion, 1 if expected_at == 1600 else None)
         self.assertIsNone(self.bracket.next_ready(1))
         self.assertEqual(self.bracket.matches(1)[-1]["winner_id"], 1)
 
@@ -60,12 +60,12 @@ class TournamentBracketTests(unittest.TestCase):
             with self.assertRaisesRegex(UserError, "przed rozpoczęciem"):
                 self.bracket.swap(1, bye["id"], "a", game["id"], "b")
 
-    def test_schedule_respects_dependencies_and_only_one_match_can_be_active(self):
+    def test_schedule_respects_dependencies_and_allows_only_two_disjoint_active_matches(self):
         with self.assertRaisesRegex(UserError, "należeć"):
             self.generate([1, 6])
         self.assertEqual(self.bracket.matches(1), [])
         rows = self.generate()
-        game, semifinal, other_semifinal = rows[1], rows[4], rows[5]
+        game, semifinal, other_semifinal, final = rows[1], rows[4], rows[5], rows[6]
         with self.db:
             with self.assertRaisesRegex(UserError, "przed kolejną rundą"):
                 self.bracket.reschedule(1, game["id"], 1300)
@@ -73,8 +73,18 @@ class TournamentBracketTests(unittest.TestCase):
                 self.bracket.reschedule(1, semifinal["id"], 1000)
             self.assertEqual(self.bracket.reschedule(1, game["id"], 1100)["scheduled_at"], 1100)
             self.start(game)
-            with self.assertRaises(sqlite3.IntegrityError):
-                self.start(other_semifinal)
+            clash = dict(other_semifinal, team_a_id=game["team_a_id"])
+            with self.assertRaisesRegex(UserError, "gra już"):
+                self.bracket.check_start_capacity(clash)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "team already"):
+                self.db.execute("UPDATE tournament_matches SET status='veto',team_a_id=? WHERE id=?",
+                                (game["team_a_id"], other_semifinal["id"]))
+            self.start(other_semifinal)
+            self.assertEqual([row["id"] for row in self.bracket.active(1)], [game["id"], other_semifinal["id"]])
+            with self.assertRaisesRegex(UserError, "dwa mecze"):
+                self.bracket.check_start_capacity(final)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "match limit"):
+                self.start(final)
 
     def test_format_can_change_after_drawing_and_bronze_requires_four_entries(self):
         maps = ["Ancient", "Dust II", "Inferno", "Mirage", "Nuke"]
@@ -97,15 +107,16 @@ class TournamentBracketTests(unittest.TestCase):
         self.tournament = dict(self.tournament, third_place=1)
         first, second, final, bronze = self.generate(range(1, 5))
         self.assertEqual(bronze["kind"], "bronze")
-        self.assertLess(bronze["scheduled_at"], final["scheduled_at"])
+        self.assertEqual(bronze["scheduled_at"], final["scheduled_at"])
         with self.db:
-            self.assertIsNone(self.bracket.forfeit(first, first["team_a_id"], "Nieobecność drugiej drużyny"))
             self.start(second)
+            self.assertIsNone(self.bracket.forfeit(first, first["team_a_id"], "Nieobecność drugiej drużyny"))
             self.assertIsNone(self.bracket.advance(second, second["team_b_id"]))
             bronze = self.bracket.get(1, bronze["id"])
             self.assertEqual((bronze["team_a_id"], bronze["team_b_id"]), (first["team_b_id"], second["team_a_id"]))
             self.assertEqual(self.bracket.get(1, first["id"])["forfeit_reason"], "Nieobecność drugiej drużyny")
             self.start(final)
+            self.start(bronze)
             self.assertIsNone(self.bracket.advance(final, first["team_a_id"]))
             self.assertEqual(self.bracket.placements(1), (first["team_a_id"], second["team_b_id"], None))
             self.assertEqual(self.bracket.forfeit(bronze, bronze["team_a_id"], "Wycofanie"), first["team_a_id"])
