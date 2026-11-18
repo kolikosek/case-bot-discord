@@ -11,6 +11,7 @@ class TournamentInfoTests(unittest.TestCase):
             "name": "_" * 80,
             "description": "*" * 400,
             "status": "running",
+            "draw_status": "",
             "team_size": 2,
             "best_of": 3,
             "team_limit": 32,

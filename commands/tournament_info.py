@@ -25,6 +25,12 @@ ROUND_LABELS = {
 }
 
 
+def tournament_status(tournament):
+    if tournament["status"] == "scheduled" and tournament["draw_status"] == "pending":
+        return "🎲 Oczekuje na losowanie drabinki", WARNING
+    return TOURNAMENT_STATUS[tournament["status"]]
+
+
 def escape_text(value):
     return discord.utils.escape_markdown(discord.utils.escape_mentions(value), ignore_links=False)
 
@@ -38,7 +44,7 @@ def team_label(value, limit=32):
 
 def tournament_info_embed(tournament, teams, *, now, placements, active_matches):
     size = tournament["team_size"]
-    status, colour = TOURNAMENT_STATUS[tournament["status"]]
+    status, colour = tournament_status(tournament)
     subtitle = escape_text(tournament["description"]).strip()
     description = f"{status}\n\n{subtitle}" if subtitle else status
     embed = card(SECTION, title=f"ℹ️ {escape_text(tournament['name'])}", description=description, colour=colour)

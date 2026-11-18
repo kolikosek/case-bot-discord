@@ -46,6 +46,56 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         with self.db:
             self.db.execute("UPDATE tournament_checkin SET confirmed_a=1,confirmed_b=1 WHERE match_id=?", (match_id,))
 
+    async def test_odd_roster_waits_for_an_admin_draw_and_records_one_bye(self):
+        event_id = self.create(3)["id"]
+        messages = {}
+
+        async def send(**data):
+            message = SimpleNamespace(id=50 + len(messages), edit=AsyncMock(), initial=data)
+            messages[message.id] = message
+            return message
+
+        channel = SimpleNamespace(send=send, get_partial_message=messages.__getitem__)
+        self.cog.bot.get_partial_messageable = lambda channel_id, guild_id: channel
+        self.cog.sync_public = Tournaments.sync_public.__get__(self.cog)
+        await self.cog.close_signup(1, event_id)
+        waiting = self.cog.store.get(1, event_id)
+        self.assertEqual((waiting["status"], waiting["draw_status"]), ("scheduled", "pending"))
+        notice = messages[waiting["draw_message_id"]]
+        self.assertIsNone(waiting["bracket_message_id"])
+        self.assertIn("nieparzysta liczba pełnych drużyn", notice.initial["embed"].description)
+        self.assertEqual(notice.initial["view"].draw.custom_id, "tournament:draw:v1")
+        self.assertEqual(self.cog.bracket.matches(event_id), [])
+        self.now = waiting["starts_at"]
+        self.assertFalse(await self.cog.start_due(waiting))
+        self.cog.readiness.prepare.assert_not_awaited()
+
+        interaction = SimpleNamespace(guild_id=1, channel_id=10, message=notice, user=SimpleNamespace(id=99),
+                                      permissions=SimpleNamespace(administrator=False))
+        with self.assertRaises(UserError):
+            await self.cog.draw_bracket(interaction, event_id)
+        self.assertEqual(self.cog.bracket.matches(event_id), [])
+
+        interaction.permissions.administrator = True
+        self.cog = Tournaments(self.cog.bot)
+        with patch("commands.tournament_draw.defer", new_callable=AsyncMock), \
+             patch("commands.tournament_draw.reply", new_callable=AsyncMock):
+            await self.cog.draw_panel.draw.callback(interaction)
+        drawn = self.cog.store.get(1, event_id)
+        self.assertEqual(drawn["draw_status"], "done")
+        self.assertEqual(drawn["draw_message_id"], notice.id)
+        result = notice.edit.await_args.kwargs
+        self.assertIsNone(result["view"])
+        snapshot = [dict(match) for match in self.cog.bracket.matches(event_id)]
+        self.assertEqual(len(snapshot), 3)
+        byes = [match for match in snapshot if match["status"] == "bye"]
+        self.assertEqual(len(byes), 1)
+        winner = self.cog.team_names(event_id)[byes[0]["winner_id"]]
+        self.assertIn(winner, next(field.value for field in result["embed"].fields if field.name.startswith("Wolny los")))
+        with self.assertRaises(UserError):
+            await self.cog.draw_bracket(interaction, event_id)
+        self.assertEqual([dict(match) for match in self.cog.bracket.matches(event_id)], snapshot)
+
     async def test_two_matches_can_play_and_third_starts_after_a_slot_frees(self):
         event = self.create(8)
         event_id = event["id"]

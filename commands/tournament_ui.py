@@ -8,7 +8,7 @@ from utils.common import SafeModal, SafeView, UserError, admin, reply
 from utils.style import card
 from .giveaway import parse_date
 from .tournament_bracket import MAX_ACTIVE_MATCHES, match_best_of, share_team
-from .tournament_info import MATCH_STATUS, SECTION, TOURNAMENT_STATUS
+from .tournament_info import MATCH_STATUS, SECTION, tournament_status
 
 
 def link(tournament, message_id, *, channel_id=None):
@@ -26,7 +26,7 @@ def safe_name(value, limit=45):
 
 
 def tour_embed(tournament, names, counts, now):
-    status, colour = TOURNAMENT_STATUS[tournament["status"]]
+    status, colour = tournament_status(tournament)
     size = tournament["team_size"]
     embed = card(SECTION, title=f"🏆 {tournament['name']}", description=status, colour=colour)
     mode = " · format wg rund" if json.loads(tournament["round_formats_json"]) else ""
@@ -62,10 +62,11 @@ def participant(match, side, names, limit=45):
 
 
 def bracket_embed(tournament, matches, names, *, placements, public_match_ids=()):
-    status, colour = TOURNAMENT_STATUS[tournament["status"]]
+    status, colour = tournament_status(tournament)
     embed = card(SECTION, title=f"🗓️ Drabinka · {tournament['name']}", description=status, colour=colour)
     if not matches:
-        embed.description = "Drabinka pojawi się po zakończeniu zapisów."
+        embed.description = ("Drabinka pojawi się po publicznym losowaniu." if tournament["draw_status"] == "pending" else
+                             "Drabinka pojawi się po zakończeniu zapisów.")
         return embed
     last_round = matches[-1]["round_no"]
     for (round_no, kind), entries in groupby(matches, lambda row: (row["round_no"], row["kind"])):
@@ -146,7 +147,7 @@ class TournamentDetailsView(SafeView):
         self.cog, self.guild_id, self.owner_id = cog, interaction.guild_id, interaction.user.id
         self.tournament_id = tournament["id"]
         self.info.disabled = not bracket
-        self.bracket.disabled = bracket or tournament["status"] == "signup"
+        self.bracket.disabled = bracket or tournament["status"] == "signup" or tournament["draw_status"] == "pending"
 
     async def interaction_check(self, interaction):
         if interaction.guild_id != self.guild_id or interaction.user.id != self.owner_id:
@@ -168,7 +169,7 @@ class TournamentListSelect(discord.ui.Select):
     def __init__(self, rows):
         super().__init__(placeholder="Wybierz turniej", options=[
             discord.SelectOption(label=f"#{row['id']} · {short_name(row['name'], 74)}", value=str(row["id"]),
-                                 description=TOURNAMENT_STATUS[row["status"]][0])
+                                 description=tournament_status(row)[0])
             for row in rows
         ])
 
@@ -249,7 +250,7 @@ class TournamentAdminView(SafeView):
         open_bracket = status in {"scheduled", "running"}
         selected_status = selected["status"] if selected else None
         embed = card(SECTION, title=f"🎛️ Zarządzaj turniejem #{self.tournament_id}",
-                     description=f"**{safe_name(tournament['name'], 80)}**\n{TOURNAMENT_STATUS[status][0]}")
+                     description=f"**{safe_name(tournament['name'], 80)}**\n{tournament_status(tournament)[0]}")
         self.close_signup.disabled = status != "signup"
         self.start_match.disabled = (
             not open_bracket or len(active) >= MAX_ACTIVE_MATCHES or selected_status != "ready"
@@ -292,6 +293,8 @@ class TournamentAdminView(SafeView):
                             value="\n".join(active_lines) or "Obecnie żaden mecz nie trwa.", inline=False)
         if tournament["bracket_message_id"]:
             self.add_item(discord.ui.Button(label="Publiczna drabinka", url=link(tournament, tournament["bracket_message_id"]), row=4))
+        elif tournament["draw_status"] == "pending" and tournament["draw_message_id"]:
+            self.add_item(discord.ui.Button(label="Przejdź do losowania", url=link(tournament, tournament["draw_message_id"]), row=4))
         return embed
 
     async def update(self, interaction, content=None):
@@ -302,8 +305,13 @@ class TournamentAdminView(SafeView):
     async def close_signup(self, interaction, button):
         await interaction.response.defer()
         published = await self.cog.close_signup(self.guild_id, self.tournament_id)
-        await self.update(interaction, "Zapisy zakończone. Drabinka jest gotowa." if published else
-                          "Drabinka została zapisana. Bot ponowi publikację.")
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        if tournament["draw_status"] == "pending":
+            notice = ("Zapisy zamknięte. Uruchom losowanie przyciskiem w ogłoszeniu na kanale turnieju." if published else
+                      "Zapisy zamknięte. Bot ponowi publikację karty losowania.")
+        else:
+            notice = "Zapisy zakończone. Drabinka jest gotowa." if published else "Drabinka została zapisana. Bot ponowi publikację."
+        await self.update(interaction, notice)
 
     @discord.ui.button(label="Otwórz gotowość", emoji="▶️", style=discord.ButtonStyle.success, row=2)
     async def start_match(self, interaction, button):

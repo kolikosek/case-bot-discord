@@ -15,13 +15,14 @@ from utils.style import card
 from .giveaway import parse_date
 from .tournament_bracket import TournamentBracket, parse_round_formats
 from .tournament_defaults_ui import TournamentDefaultsView
-from .tournament_info import tournament_info_embed
+from .tournament_draw import TournamentDrawView, draw_embed
+from .tournament_info import tournament_info_embed, tournament_status
 from .tournament_lobby import TournamentLobby
 from .tournament_match import TournamentMatches
 from .tournament_ready import REMINDER_SECONDS, TournamentReadiness
-from .tournament_store import TournamentStore, parse_maps
+from .tournament_store import PUBLIC_PANELS, TournamentStore, parse_maps
 from .tournament_teams import TournamentTeams
-from .tournament_ui import (SECTION, TOURNAMENT_STATUS, TournamentAdminView, TournamentDetailsView, TournamentListView, TournamentPanel,
+from .tournament_ui import (SECTION, TournamentAdminView, TournamentDetailsView, TournamentListView, TournamentPanel,
                             bracket_embed, link, safe_name, tour_embed)
 
 
@@ -50,12 +51,14 @@ class Tournaments(commands.Cog):
         self.match = TournamentMatches(self)
         self.locks = WeakValueDictionary()
         self.public_panel = TournamentPanel(self)
+        self.draw_panel = TournamentDrawView(self)
 
     def lock(self, tournament_id):
         return self.locks.setdefault(tournament_id, asyncio.Lock())
 
     async def cog_load(self):
         self.bot.add_view(self.public_panel)
+        self.bot.add_view(self.draw_panel)
         self.teams.load()
         self.match.load()
         self.readiness.load()
@@ -67,6 +70,7 @@ class Tournaments(commands.Cog):
         if worker is not None:
             await asyncio.gather(worker, return_exceptions=True)
         self.public_panel.stop()
+        self.draw_panel.stop()
         self.teams.unload()
         self.match.unload()
         self.readiness.unload()
@@ -97,17 +101,20 @@ class Tournaments(commands.Cog):
     def render_public(self, tournament):
         tournament_id = tournament["id"]
         view = TournamentPanel(self)
-        if tournament["status"] == "signup":
+        if tournament["status"] == "signup" or tournament["draw_status"] == "pending":
             view.remove_item(view.bracket)
         if tournament["bracket_message_id"]:
             view.add_item(discord.ui.Button(label="Przejdź do drabinki", url=link(tournament, tournament["bracket_message_id"])))
-        # The single persistent view receives clicks even after a restart.
+        if tournament["draw_message_id"]:
+            draw_label = "Losowanie" if tournament["draw_status"] == "pending" else "Wynik losowania"
+            view.add_item(discord.ui.Button(label=draw_label, url=link(tournament, tournament["draw_message_id"])))
+        # The registered persistent view receives clicks even after a restart.
         view.stop()
         embed = tour_embed(tournament, self.team_names(tournament_id), self.teams.counts(tournament), self.store.now())
         return embed, view if view.children else None
 
-    async def publish(self, tournament, *, schedule, embed, view=None):
-        column = "bracket_message_id" if schedule else "message_id"
+    async def publish(self, tournament, *, kind, embed, view=None):
+        column = PUBLIC_PANELS[kind]
         channel = self.bot.get_partial_messageable(tournament["channel_id"], guild_id=tournament["guild_id"])
         message_id = tournament[column]
         async with asyncio.timeout(8):
@@ -117,19 +124,39 @@ class Tournaments(commands.Cog):
                     return
                 except discord.NotFound:
                     pass
-            nonce = f"tr{message_id}" if message_id else f"t{'b' if schedule else 'p'}{tournament['id']}"
+            nonce_prefix = {"signup": "tp", "bracket": "tb", "draw": "td"}[kind]
+            nonce = f"tr{message_id}" if message_id else f"{nonce_prefix}{tournament['id']}"
             message = await channel.send(embed=embed, view=view, allowed_mentions=NO_MENTIONS, nonce=nonce)
-            self.store.panel(tournament["id"], bracket=schedule, message_id=message.id)
+            self.store.panel(tournament["id"], kind=kind, message_id=message.id)
+
+    def render_draw(self, tournament):
+        entries = len(self.teams.complete_teams(tournament))
+        bye_count = (1 << (entries - 1).bit_length()) - entries if entries >= 2 else 0
+        winners = json.loads(tournament["draw_byes_json"])
+        names = self.team_names(tournament["id"]) if winners else {}
+        embed = draw_embed(tournament, entries=entries, bye_count=bye_count,
+                           bye_names=[names.get(team_id, f"Drużyna #{team_id}") for team_id in winners])
+        view = None
+        if tournament["status"] == "scheduled" and tournament["draw_status"] == "pending":
+            view = TournamentDrawView(self)
+            view.stop()  # The cog's persistent instance handles public clicks.
+        return embed, view
 
     async def sync_public(self, tournament):
         tournament_id = tournament["id"]
         revision = tournament["revision"]
         try:
-            if tournament["status"] in {"scheduled", "running", "finished"} or tournament["bracket_message_id"]:
-                await self.publish(tournament, schedule=True, embed=self.render_bracket(tournament))
+            if ((tournament["status"] in {"scheduled", "running", "finished"} and tournament["draw_status"] != "pending")
+                    or tournament["bracket_message_id"]):
+                await self.publish(tournament, kind="bracket", embed=self.render_bracket(tournament))
+                tournament = self.store.by_id(tournament_id)
+            if tournament["draw_needs_sync"] and (tournament["status"] != "cancelled" or tournament["draw_message_id"]):
+                embed, view = self.render_draw(tournament)
+                await self.publish(tournament, kind="draw", embed=embed, view=view)
+                self.store.draw_synced(tournament_id, tournament["revision"])
                 tournament = self.store.by_id(tournament_id)
             embed, view = self.render_public(tournament)
-            await self.publish(tournament, schedule=False, embed=embed, view=view)
+            await self.publish(tournament, kind="signup", embed=embed, view=view)
         except NETWORK_ERRORS as error:
             self.store.sync_result(tournament_id, revision, retry=True)
             log_error(LOG, f"Nie udało się odświeżyć panelu turnieju #{tournament_id}", error)
@@ -151,10 +178,13 @@ class Tournaments(commands.Cog):
         eligible = [team["id"] for team in self.teams.complete_teams(tournament)]
         if len(eligible) < 2 and not automatic:
             raise UserError("Do zamknięcia zapisów potrzebujesz co najmniej dwóch kompletnych drużyn.")
-        SystemRandom().shuffle(eligible)
         with self.bot.db:
             if len(eligible) >= 2:
-                self.bracket.generate(tournament, eligible)
+                if len(eligible) % 2:
+                    self.store.request_draw(tournament_id)
+                else:
+                    SystemRandom().shuffle(eligible)
+                    self.bracket.generate(tournament, eligible)
                 self.store.update_state(tournament_id, "scheduled")
             else:
                 self.store.update_state(tournament_id, "cancelled", reason="Zgłosiło się mniej niż dwie kompletne drużyny.")
@@ -165,6 +195,20 @@ class Tournaments(commands.Cog):
             tournament = self.store.get(guild_id, tournament_id)
             updated = self.finish_signup(tournament, automatic=False)
             return await self.sync_public(updated)
+
+    async def draw_bracket(self, interaction, tournament_id):
+        require_admin(interaction)
+        async with self.lock(tournament_id):
+            tournament = self.store.get(interaction.guild_id, tournament_id)
+            if tournament["status"] != "scheduled" or tournament["draw_status"] != "pending":
+                raise UserError("Ten turniej nie czeka już na losowanie.")
+            team_ids = [team["id"] for team in self.teams.complete_teams(tournament)]
+            SystemRandom().shuffle(team_ids)
+            with self.bot.db:
+                matches = self.bracket.generate(tournament, team_ids)
+                bye_ids = [match["winner_id"] for match in matches if match["status"] == "bye"]
+                self.store.complete_draw(tournament_id, interaction.user.id, bye_ids)
+            return await self.sync_public(self.store.get(interaction.guild_id, tournament_id))
 
     async def start_match(self, guild_id, tournament_id, match_id):
         async with self.lock(tournament_id):
@@ -302,10 +346,11 @@ class Tournaments(commands.Cog):
         self.match.mark_deleted(guild_id, message_id)
         self.readiness.mark_deleted(guild_id, channel_id, message_id)
         with self.bot.db:
-            self.bot.db.execute("""UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1
+            self.bot.db.execute("""UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1,
+                  draw_needs_sync=CASE WHEN draw_message_id=? THEN 1 ELSE draw_needs_sync END
                 WHERE guild_id=? AND channel_id=? AND status IN ('signup','scheduled','running')
-                  AND (message_id=? OR bracket_message_id=?)""",
-                                (guild_id, channel_id, message_id, message_id))
+                  AND (message_id=? OR bracket_message_id=? OR draw_message_id=?)""",
+                                (message_id, guild_id, channel_id, message_id, message_id, message_id))
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
@@ -384,7 +429,7 @@ class Tournaments(commands.Cog):
             visible.append(tournament)
             tournament_id, size = tournament["id"], tournament["team_size"]
             name = safe_name(tournament["name"], 42)
-            state = TOURNAMENT_STATUS[tournament["status"]][0]
+            state = tournament_status(tournament)[0]
             lines.append(f"**#{tournament_id} · {name}**\n{size}v{size} · BO{tournament['best_of']} · "
                          f"{state} · <t:{tournament['starts_at']}:f>")
         embed = card(SECTION, title="🏆 Turnieje serwera", description="\n\n".join(lines) or "Brak turniejów.")

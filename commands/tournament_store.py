@@ -5,6 +5,9 @@ import time
 from utils.common import UserError, migrate
 
 
+PUBLIC_PANELS = {"signup": "message_id", "bracket": "bracket_message_id", "draw": "draw_message_id"}
+
+
 DEFAULT_MAPS = ("Ancient", "Anubis", "Dust II", "Inferno", "Mirage", "Nuke", "Train")
 MAX_ACTIVE = 8
 ROUND_SELECTORS = frozenset(("r1", "r2", "r3", "r4", "r5", "polfinal", "final", "braz"))
@@ -91,6 +94,15 @@ class TournamentStore:
             UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1
                 WHERE status IN ('signup','scheduled','running');
         """)
+        migrate(db, "tournaments", 4, """
+            ALTER TABLE tournaments ADD COLUMN draw_status TEXT NOT NULL DEFAULT ''
+                CHECK (draw_status IN ('','pending','done'));
+            ALTER TABLE tournaments ADD COLUMN draw_message_id INTEGER;
+            ALTER TABLE tournaments ADD COLUMN draw_actor_id INTEGER;
+            ALTER TABLE tournaments ADD COLUMN draw_byes_json TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE tournaments ADD COLUMN draw_needs_sync INTEGER NOT NULL DEFAULT 0;
+            CREATE UNIQUE INDEX tournament_draw_message ON tournaments(draw_message_id) WHERE draw_message_id IS NOT NULL;
+        """)
 
     def now(self):
         return int(self.clock())
@@ -112,6 +124,13 @@ class TournamentStore:
         ).fetchone()
         if row is None:
             raise UserError("Ta karta turnieju jest niedostępna.")
+        return row
+
+    def from_draw_message(self, guild_id, message_id):
+        row = self.db.execute("SELECT * FROM tournaments WHERE guild_id=? AND draw_message_id=?",
+                              (guild_id, message_id)).fetchone()
+        if row is None:
+            raise UserError("Otwórz aktualną wiadomość z losowaniem.")
         return row
 
     def maps(self, guild_id):
@@ -183,7 +202,8 @@ class TournamentStore:
             if values["team_limit"] < registered:
                 raise UserError(f"W turnieju zapisano już {registered} drużyn. Ustaw co najmniej taki limit.")
         self.db.execute("""UPDATE tournaments SET name=:name,description=:description,starts_at=:starts_at,
-            signup_until=:signup_until,team_limit=:team_limit,dirty=1,retry_at=0,revision=revision+1
+            signup_until=:signup_until,team_limit=:team_limit,dirty=1,retry_at=0,revision=revision+1,
+            draw_needs_sync=CASE WHEN draw_status!='' AND name!=:name THEN 1 ELSE draw_needs_sync END
             WHERE id=:id""", {**values, "id": tournament["id"]})
         return self.by_id(tournament["id"])
 
@@ -207,17 +227,31 @@ class TournamentStore:
             OR (dirty=1 AND retry_at<=?) ORDER BY id""", (self.now(),)).fetchall()
 
     def update_state(self, tournament_id, status, *, reason=None):
-        self.db.execute("""UPDATE tournaments SET status=?,cancel_reason=?,dirty=1,retry_at=0,revision=revision+1 WHERE id=?""",
-                        (status, reason, tournament_id))
+        self.db.execute("""UPDATE tournaments SET status=?,cancel_reason=?,dirty=1,retry_at=0,revision=revision+1,
+            draw_needs_sync=CASE WHEN ?='cancelled' AND draw_message_id IS NOT NULL THEN 1 ELSE draw_needs_sync END
+            WHERE id=?""", (status, reason, status, tournament_id))
+
+    def request_draw(self, tournament_id):
+        self.db.execute("UPDATE tournaments SET draw_status='pending',draw_needs_sync=1 WHERE id=?", (tournament_id,))
+
+    def complete_draw(self, tournament_id, actor_id, byes):
+        self.db.execute("""UPDATE tournaments SET draw_status='done',draw_actor_id=?,draw_byes_json=?,draw_needs_sync=1,
+            dirty=1,retry_at=0,revision=revision+1 WHERE id=?""", (actor_id, json.dumps(byes), tournament_id))
 
     def touch(self, tournament_id):
         with self.db:
             self.db.execute("UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1 WHERE id=?", (tournament_id,))
 
-    def panel(self, tournament_id, *, bracket, message_id):
-        column = "bracket_message_id" if bracket else "message_id"
+    def panel(self, tournament_id, *, kind, message_id):
+        column = PUBLIC_PANELS[kind]
         with self.db:
             self.db.execute(f"UPDATE tournaments SET {column}=? WHERE id=?", (message_id, tournament_id))
+            if kind == "bracket":
+                self.db.execute("UPDATE tournaments SET draw_needs_sync=1 WHERE id=? AND draw_status='done'", (tournament_id,))
+
+    def draw_synced(self, tournament_id, revision):
+        with self.db:
+            self.db.execute("UPDATE tournaments SET draw_needs_sync=0 WHERE id=? AND revision=?", (tournament_id, revision))
 
     def sync_result(self, tournament_id, revision, *, retry=False):
         with self.db:
