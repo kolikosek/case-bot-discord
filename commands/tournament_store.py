@@ -8,6 +8,7 @@ from utils.common import UserError, migrate
 DEFAULT_MAPS = ("Ancient", "Anubis", "Dust II", "Inferno", "Mirage", "Nuke", "Train")
 MAX_ACTIVE = 8
 ROUND_SELECTORS = frozenset(("r1", "r2", "r3", "r4", "r5", "polfinal", "final", "braz"))
+MAX_TOURNAMENT_LEAD = 120 * 86400
 SCHEMA = """
 CREATE TABLE tournament_settings (
     guild_id INTEGER PRIMARY KEY,
@@ -62,6 +63,20 @@ def validate_round_formats(maps, default, overrides):
         raise UserError(f"BO{required} wymaga co najmniej {required} map. Sprawdź pulę map turnieju.")
 
 
+def tournament_name(name):
+    name = name.strip()
+    if not name or len(name) > 80:
+        raise UserError("Podaj nazwę turnieju do 80 znaków.")
+    return name
+
+
+def tournament_description(description):
+    description = description.strip()
+    if len(description) > 400:
+        raise UserError("Opis turnieju może mieć do 400 znaków.")
+    return description
+
+
 class TournamentStore:
     def __init__(self, db, clock=time.time):
         self.db = db
@@ -70,6 +85,11 @@ class TournamentStore:
         migrate(db, "tournaments", 2, """
             ALTER TABLE tournaments ADD COLUMN round_formats_json TEXT NOT NULL DEFAULT '{}';
             ALTER TABLE tournaments ADD COLUMN third_place INTEGER NOT NULL DEFAULT 0 CHECK(third_place IN (0,1));
+        """)
+        migrate(db, "tournaments", 3, """
+            ALTER TABLE tournaments ADD COLUMN description TEXT NOT NULL DEFAULT '' CHECK(length(description)<=400);
+            UPDATE tournaments SET dirty=1,retry_at=0,revision=revision+1
+                WHERE status IN ('signup','scheduled','running');
         """)
 
     def now(self):
@@ -105,12 +125,12 @@ class TournamentStore:
                             (guild_id, json.dumps(maps, ensure_ascii=False)))
 
     def create(self, guild_id, channel_id, owner_id, name, team_size, best_of, starts_at,
-               signup_until, team_limit, match_interval, auto_next, *, round_formats=None, third_place=False):
-        name = name.strip()
-        if not name or len(name) > 80:
-            raise UserError("Podaj nazwę turnieju do 80 znaków.")
+               signup_until, team_limit, match_interval, auto_next, *, round_formats=None, third_place=False,
+               description=""):
+        name = tournament_name(name)
+        description = tournament_description(description)
         now = self.now()
-        if not now + 60 <= signup_until <= starts_at <= now + 120 * 86400:
+        if not now + 60 <= signup_until <= starts_at <= now + MAX_TOURNAMENT_LEAD:
             raise UserError("Wybierz przyszły start do 120 dni. Zapisy muszą kończyć się od minuty od teraz do startu turnieju.")
         maps = self.maps(guild_id)
         round_formats = {} if round_formats is None else round_formats
@@ -122,21 +142,60 @@ class TournamentStore:
                 raise UserError(f"Na tym serwerze może być do {MAX_ACTIVE} aktywnych turniejów.")
             cursor = self.db.execute("""INSERT INTO tournaments
                 (guild_id,channel_id,owner_id,name,team_size,best_of,starts_at,signup_until,
-                 team_limit,match_interval,maps_json,auto_next,created_at,round_formats_json,third_place)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 team_limit,match_interval,maps_json,auto_next,created_at,round_formats_json,third_place,description)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (guild_id, channel_id, owner_id, name, team_size, best_of, starts_at, signup_until,
                  team_limit, match_interval, json.dumps(maps, ensure_ascii=False), auto_next, now,
-                 json.dumps(round_formats), third_place))
+                 json.dumps(round_formats), third_place, description))
         return self.by_id(cursor.lastrowid)
 
-    def set_format(self, tournament_id, best_of, round_formats, third_place):
+    def edit(self, tournament, *, name=None, description=None, starts_at=None, signup_until=None, team_limit=None):
+        status = tournament["status"]
+        if status not in ("signup", "scheduled", "running"):
+            raise UserError("Edytować można aktywne turnieje.")
+        values = {
+            "name": tournament["name"] if name is None else tournament_name(name),
+            "description": tournament["description"] if description is None else tournament_description(description),
+            "starts_at": tournament["starts_at"] if starts_at is None else starts_at,
+            "signup_until": tournament["signup_until"] if signup_until is None else signup_until,
+            "team_limit": tournament["team_limit"] if team_limit is None else team_limit,
+        }
+        changed = {key for key, value in values.items() if value != tournament[key]}
+        if not changed:
+            return tournament
+        now = self.now()
+        if "starts_at" in changed:
+            if status not in ("signup", "scheduled"):
+                raise UserError("Czas rozpoczęcia turnieju można przesunąć przed pierwszym meczem.")
+            if not now + 60 <= values["starts_at"] <= now + MAX_TOURNAMENT_LEAD:
+                raise UserError("Ustaw rozpoczęcie od minuty do 120 dni od teraz.")
+        if changed & {"signup_until", "team_limit"} and status != "signup":
+            raise UserError("Termin i limit zapisów zmienisz, gdy zapisy są otwarte.")
+        if "signup_until" in changed and values["signup_until"] < now + 60:
+            raise UserError("Termin zapisów ustaw co najmniej minutę od teraz.")
+        if changed & {"starts_at", "signup_until"} and values["signup_until"] > values["starts_at"]:
+            raise UserError("Zapisy muszą kończyć się najpóźniej w godzinie startu turnieju.")
+        if "team_limit" in changed:
+            if not 2 <= values["team_limit"] <= 32:
+                raise UserError("Limit wynosi od 2 do 32 drużyn.")
+            registered = self.db.execute("SELECT count(*) FROM tournament_teams WHERE tournament_id=?",
+                                         (tournament["id"],)).fetchone()[0]
+            if values["team_limit"] < registered:
+                raise UserError(f"W turnieju zapisano już {registered} drużyn. Ustaw co najmniej taki limit.")
+        self.db.execute("""UPDATE tournaments SET name=:name,description=:description,starts_at=:starts_at,
+            signup_until=:signup_until,team_limit=:team_limit,dirty=1,retry_at=0,revision=revision+1
+            WHERE id=:id""", {**values, "id": tournament["id"]})
+        return self.by_id(tournament["id"])
+
+    def set_format(self, tournament_id, best_of, round_formats, third_place, *, maps=None):
         tournament = self.by_id(tournament_id)
         if tournament is None or tournament["status"] not in ("signup", "scheduled"):
             raise UserError("Format zmienisz przed rozpoczęciem pierwszego meczu.")
-        validate_round_formats(json.loads(tournament["maps_json"]), best_of, round_formats)
-        self.db.execute("""UPDATE tournaments SET best_of=?,round_formats_json=?,third_place=?,
+        maps = json.loads(tournament["maps_json"]) if maps is None else parse_maps(",".join(maps))
+        validate_round_formats(maps, best_of, round_formats)
+        self.db.execute("""UPDATE tournaments SET best_of=?,round_formats_json=?,third_place=?,maps_json=?,
             dirty=1,retry_at=0,revision=revision+1 WHERE id=?""",
-            (best_of, json.dumps(round_formats), third_place, tournament_id))
+            (best_of, json.dumps(round_formats), third_place, json.dumps(maps, ensure_ascii=False), tournament_id))
         return self.by_id(tournament_id)
 
     def recent(self, guild_id):

@@ -52,7 +52,7 @@ def organize_commands(tree):
     setup = tree.remove_command("setup")
     tree.get_command("config").add_command(setup)
 
-    for name in ("gramy", "start", "turniej"):
+    for name in ("gramy", "start"):
         command = tree.remove_command(f"{name}-ustawienia")
         if command is not None:
             command.name = name

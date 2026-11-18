@@ -5,23 +5,10 @@ from itertools import groupby
 import discord
 
 from utils.common import SafeModal, SafeView, UserError, admin, reply
-from utils.style import DANGER, SUCCESS, WARNING, card
+from utils.style import card
 from .giveaway import parse_date
 from .tournament_bracket import MAX_ACTIVE_MATCHES, match_best_of, share_team
-
-
-SECTION = "Turnieje"
-TOURNAMENT_STATUS = {
-    "signup": ("🟢 Trwają zapisy", SUCCESS),
-    "scheduled": ("📅 Drabinka rozpisana", None),
-    "running": ("🎮 W trakcie", WARNING),
-    "finished": ("🏆 Zakończony", SUCCESS),
-    "cancelled": ("⛔ Odwołany", DANGER),
-}
-MATCH_STATUS = {
-    "waiting": "Czeka na zwycięzcę", "ready": "Gotowy", "veto": "Veto map",
-    "live": "Trwa", "finished": "Zakończony", "bye": "Wolny los",
-}
+from .tournament_info import MATCH_STATUS, SECTION, TOURNAMENT_STATUS
 
 
 def link(tournament, message_id, *, channel_id=None):
@@ -147,6 +134,66 @@ class TournamentPanel(SafeView):
         tournament = self.tournament(interaction)
         await reply(interaction, embed=self.cog.render_bracket(tournament))
 
+    @discord.ui.button(label="Informacje", emoji="ℹ️", custom_id="tournament:info:v1")
+    async def info(self, interaction, button):
+        tournament = self.tournament(interaction)
+        await self.cog.show_details(interaction, tournament)
+
+
+class TournamentDetailsView(SafeView):
+    def __init__(self, cog, interaction, tournament, *, bracket=False):
+        super().__init__(timeout=300)
+        self.cog, self.guild_id, self.owner_id = cog, interaction.guild_id, interaction.user.id
+        self.tournament_id = tournament["id"]
+        self.info.disabled = not bracket
+        self.bracket.disabled = bracket or tournament["status"] == "signup"
+
+    async def interaction_check(self, interaction):
+        if interaction.guild_id != self.guild_id or interaction.user.id != self.owner_id:
+            raise UserError("Otwórz własny panel turnieju.")
+        return await super().interaction_check(interaction)
+
+    @discord.ui.button(label="Informacje", emoji="ℹ️", style=discord.ButtonStyle.primary)
+    async def info(self, interaction, button):
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        await self.cog.show_details(interaction, tournament, update=True)
+
+    @discord.ui.button(label="Drabinka", emoji="🗓️")
+    async def bracket(self, interaction, button):
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        await self.cog.show_details(interaction, tournament, bracket=True, update=True)
+
+
+class TournamentListSelect(discord.ui.Select):
+    def __init__(self, rows):
+        super().__init__(placeholder="Wybierz turniej", options=[
+            discord.SelectOption(label=f"#{row['id']} · {short_name(row['name'], 74)}", value=str(row["id"]),
+                                 description=TOURNAMENT_STATUS[row["status"]][0])
+            for row in rows
+        ])
+
+    async def callback(self, interaction):
+        await self.view.cog.show_panel(interaction, int(self.values[0]))
+
+
+class TournamentListView(SafeView):
+    def __init__(self, cog, interaction, rows):
+        super().__init__(timeout=300)
+        self.cog, self.guild_id, self.owner_id = cog, interaction.guild_id, interaction.user.id
+        if rows:
+            self.add_item(TournamentListSelect(rows))
+        if not admin(interaction):
+            self.remove_item(self.defaults)
+
+    async def interaction_check(self, interaction):
+        if interaction.guild_id != self.guild_id or interaction.user.id != self.owner_id:
+            raise UserError("Otwórz własną listę turniejów.")
+        return await super().interaction_check(interaction)
+
+    @discord.ui.button(label="Ustawienia serwera", emoji="⚙️", row=1)
+    async def defaults(self, interaction, button):
+        await self.cog.show_defaults(interaction)
+
 
 class MatchSelect(discord.ui.Select):
     def __init__(self, rows, names, selected, row):
@@ -155,7 +202,8 @@ class MatchSelect(discord.ui.Select):
                             discord.SelectOption(label=(f"#{match['id']} · O brąz" if match["kind"] == "bronze"
                                                         else f"#{match['id']} · Runda {match['round_no']}"),
                                                  description=(f"{participant(match, 'a', names, 30)} – "
-                                                              f"{participant(match, 'b', names, 30)}"),
+                                                              f"{participant(match, 'b', names, 30)} · "
+                                                              f"{MATCH_STATUS[match['status']]}"),
                                                  value=str(match["id"]), default=match["id"] == selected)
                             for match in rows
                          ])
@@ -174,51 +222,64 @@ class TournamentAdminView(SafeView):
         self.tournament_id = tournament_id
         self.selected = None
 
-    async def interaction_check(self, interaction):
+    def check_access(self, interaction):
         if interaction.user.id != self.owner_id or interaction.guild_id != self.guild_id or not admin(interaction):
             raise UserError("Otwórz własny panel jako administrator tego serwera.")
+
+    async def interaction_check(self, interaction):
+        self.check_access(interaction)
         return await super().interaction_check(interaction)
+
+    def selected_match(self):
+        if self.selected is None:
+            raise UserError("Najpierw wybierz mecz.")
+        return self.selected
 
     def render(self):
         tournament = self.cog.store.get(self.guild_id, self.tournament_id)
         matches = self.cog.bracket.matches(self.tournament_id)
         names = self.cog.team_names(self.tournament_id)
-        editable = [row for row in matches if row["status"] in {"waiting", "ready"}]
-        selected = next((row for row in editable if row["id"] == self.selected), None)
+        selectable = [row for row in matches if row["status"] in {"waiting", "ready", "veto", "live"}]
+        selected = next((row for row in selectable if row["id"] == self.selected), None)
         if selected is None:
-            selected = next((row for row in editable if row["status"] == "ready"), next(iter(editable), None))
+            selected = next((row for row in selectable if row["status"] == "ready"), next(iter(selectable), None))
             self.selected = selected["id"] if selected else None
         status = tournament["status"]
         active = [row for row in matches if row["status"] in {"veto", "live"}]
+        open_bracket = status in {"scheduled", "running"}
+        selected_status = selected["status"] if selected else None
         embed = card(SECTION, title=f"🎛️ Zarządzaj turniejem #{self.tournament_id}",
                      description=f"**{safe_name(tournament['name'], 80)}**\n{TOURNAMENT_STATUS[status][0]}")
         self.close_signup.disabled = status != "signup"
         self.start_match.disabled = (
-            status not in {"scheduled", "running"} or len(active) >= MAX_ACTIVE_MATCHES
-            or selected is None or selected["status"] != "ready"
+            not open_bracket or len(active) >= MAX_ACTIVE_MATCHES or selected_status != "ready"
             or any(share_team(selected, match) for match in active)
         )
-        self.edit_time.disabled = selected is None or status not in {"scheduled", "running"}
-        self.toggle_auto.disabled = status not in {"scheduled", "running"}
+        self.edit_time.disabled = not open_bracket or selected_status not in {"waiting", "ready"}
+        self.forfeit_match.disabled = not open_bracket or selected_status not in {"ready", "veto", "live"}
+        self.connection.disabled = status != "running" or selected_status not in {"veto", "live"}
+        self.swap.disabled = status != "scheduled" or not matches
+        self.settings.disabled = status not in {"signup", "scheduled", "running"}
+        self.format.disabled = status not in {"signup", "scheduled"}
+        self.toggle_auto.disabled = not open_bracket
         self.toggle_auto.label = "Auto-start kolejnych: włączony" if tournament["auto_next"] else "Auto-start kolejnych: wyłączony"
         self.cancel.disabled = status not in {"signup", "scheduled"}
-        if status in {"signup", "scheduled"}:
-            embed.add_field(name="Format rund i mecz o brąz",
-                            value=f"`/turniej format numer:{self.tournament_id}`", inline=False)
         for item in tuple(self.children):
             if isinstance(item, MatchSelect) or isinstance(item, discord.ui.Button) and item.url is not None:
                 self.remove_item(item)
-        for offset in range(0, len(editable), 20):
-            self.add_item(MatchSelect(editable[offset:offset + 20], names, self.selected, offset // 20))
+        if open_bracket:
+            for offset in range(0, len(selectable), 20):
+                self.add_item(MatchSelect(selectable[offset:offset + 20], names, self.selected, offset // 20))
         if selected:
-            name = f"{participant(selected, 'a', names)} – {participant(selected, 'b', names)}"
+            left = safe_name(participant(selected, "a", names))
+            right = safe_name(participant(selected, "b", names))
             term = f"<t:{selected['scheduled_at']}:F>" if selected["scheduled_at"] else "Bez terminu"
             embed.add_field(name=f"Mecz #{self.selected} · BO{match_best_of(tournament, selected)}",
-                            value=f"{safe_name(name, 92)}\n{term}", inline=False)
+                            value=f"**A** {left} · **B** {right}\n{term}", inline=False)
             if selected["status"] == "ready":
                 a_ready, b_ready = self.cog.readiness.confirmed(self.selected)
                 embed.add_field(name="Gotowość kapitanów", value=f"A {'✅' if a_ready else '⏳'} · B {'✅' if b_ready else '⏳'}")
-        if status in {"scheduled", "running"}:
+        if open_bracket:
             active_lines = []
             for match in active:
                 channel_id = self.cog.lobby.channel_id(tournament, match)
@@ -237,7 +298,7 @@ class TournamentAdminView(SafeView):
         await interaction.edit_original_response(content=content, embed=self.render(), view=self,
                                                  allowed_mentions=discord.AllowedMentions.none())
 
-    @discord.ui.button(label="Zamknij zapisy", emoji="🔒", style=discord.ButtonStyle.primary, row=2)
+    @discord.ui.button(label="Zamknij zapisy", emoji="🔒", style=discord.ButtonStyle.primary, row=3)
     async def close_signup(self, interaction, button):
         await interaction.response.defer()
         published = await self.cog.close_signup(self.guild_id, self.tournament_id)
@@ -246,17 +307,36 @@ class TournamentAdminView(SafeView):
 
     @discord.ui.button(label="Otwórz gotowość", emoji="▶️", style=discord.ButtonStyle.success, row=2)
     async def start_match(self, interaction, button):
-        if self.selected is None:
-            raise UserError("Najpierw wybierz gotowy mecz.")
+        match_id = self.selected_match()
         await interaction.response.defer()
-        result = await self.cog.start_match(self.guild_id, self.tournament_id, self.selected)
+        result = await self.cog.start_match(self.guild_id, self.tournament_id, match_id)
         await self.update(interaction, "Ruszył mecz." if result else "Bot czeka na potwierdzenie obu kapitanów.")
 
     @discord.ui.button(label="Zmień termin", emoji="🗓️", row=2)
     async def edit_time(self, interaction, button):
-        if self.selected is None:
-            raise UserError("Najpierw wybierz mecz.")
-        await interaction.response.send_modal(Reschedule(self, self.selected))
+        await interaction.response.send_modal(Reschedule(self, self.selected_match()))
+
+    @discord.ui.button(label="Walkower", style=discord.ButtonStyle.danger, row=2)
+    async def forfeit_match(self, interaction, button):
+        await interaction.response.send_modal(ForfeitMatch(self, self.selected_match()))
+
+    @discord.ui.button(label="Dane połączenia", emoji="🔐", row=2)
+    async def connection(self, interaction, button):
+        await interaction.response.send_modal(ConnectionDetails(self, self.selected_match()))
+
+    @discord.ui.button(label="Zamień drużyny", emoji="🔁", row=2)
+    async def swap(self, interaction, button):
+        await interaction.response.send_modal(SwapTeams(self))
+
+    @discord.ui.button(label="Edytuj turniej", emoji="⚙️", row=3)
+    async def settings(self, interaction, button):
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        await interaction.response.send_modal(EditTournament(self, tournament))
+
+    @discord.ui.button(label="Format i mapy", emoji="🗺️", row=3)
+    async def format(self, interaction, button):
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        await interaction.response.send_modal(EditFormat(self, tournament))
 
     @discord.ui.button(label="Auto-start kolejnych", emoji="⏭️", row=3)
     async def toggle_auto(self, interaction, button):
@@ -264,7 +344,16 @@ class TournamentAdminView(SafeView):
         await self.cog.toggle_auto(self.guild_id, self.tournament_id)
         await self.update(interaction)
 
-    @discord.ui.button(label="Odśwież", emoji="🔄", row=3)
+    @discord.ui.button(label="Informacje", emoji="ℹ️", row=4)
+    async def info(self, interaction, button):
+        tournament = self.cog.store.get(self.guild_id, self.tournament_id)
+        await reply(interaction, embed=self.cog.render_info(tournament))
+
+    @discord.ui.button(label="Ustawienia serwera", emoji="⚙️", row=4)
+    async def defaults(self, interaction, button):
+        await self.cog.show_defaults(interaction)
+
+    @discord.ui.button(label="Odśwież", emoji="🔄", row=4)
     async def refresh(self, interaction, button):
         await interaction.response.edit_message(content=None, embed=self.render(), view=self)
 
@@ -281,8 +370,7 @@ class Reschedule(SafeModal, title="🗓️ Zmień godzinę meczu"):
         self.view, self.match_id = view, match_id
 
     async def on_submit(self, interaction):
-        if interaction.guild_id != self.view.guild_id or interaction.user.id != self.view.owner_id or not admin(interaction):
-            raise UserError("Terminy zmienia administrator z własnego panelu.")
+        self.view.check_access(interaction)
         await interaction.response.defer()
         now = self.view.cog.store.now()
         await self.view.cog.reschedule(self.view.guild_id, self.view.tournament_id,
@@ -298,10 +386,155 @@ class CancelTournament(SafeModal, title="Anulowanie turnieju"):
         self.view = view
 
     async def on_submit(self, interaction):
-        if interaction.guild_id != self.view.guild_id or interaction.user.id != self.view.owner_id or not admin(interaction):
-            raise UserError("Turniej odwołuje administrator z własnego panelu.")
+        self.view.check_access(interaction)
         if not self.reason.value.strip():
             raise UserError("Podaj powód odwołania.")
         await interaction.response.defer()
         await self.view.cog.cancel(self.view.guild_id, self.view.tournament_id, self.reason.value.strip())
         await self.view.update(interaction, "Turniej odwołany.")
+
+
+class TournamentEditModal(SafeModal):
+    def __init__(self, view):
+        super().__init__(timeout=180)
+        self.view = view
+
+    async def acknowledge(self, interaction):
+        self.view.check_access(interaction)
+        await interaction.response.defer()
+
+
+class EditTournament(TournamentEditModal, title="Edytuj turniej"):
+    def __init__(self, view, tournament):
+        super().__init__(view)
+        self.before = tournament
+        self.name = discord.ui.TextInput(label="Nazwa", default=tournament["name"], max_length=80)
+        self.description = discord.ui.TextInput(label="Opis", default=tournament["description"], required=False,
+                                                style=discord.TextStyle.paragraph, max_length=400)
+        self.start = discord.ui.TextInput(label="Nowy start", placeholder="np. 2h lub data ISO z offsetem",
+                                          required=False, max_length=40)
+        self.signup = discord.ui.TextInput(label="Nowy koniec zapisów", placeholder="Puste pole zachowa dotychczasowy termin",
+                                           required=False, max_length=40)
+        self.cap = discord.ui.TextInput(label="Limit drużyn (2–32)", default=str(tournament["team_limit"]),
+                                        required=False, max_length=2)
+        self.add_item(self.name)
+        self.add_item(self.description)
+        if tournament["status"] in {"signup", "scheduled"}:
+            self.add_item(self.start)
+        if tournament["status"] == "signup":
+            self.add_item(self.signup)
+            self.add_item(self.cap)
+
+    async def on_submit(self, interaction):
+        now = self.view.cog.store.now()
+        name = self.name.value.strip()
+        description = self.description.value.strip()
+        start = self.start.value.strip() if self.start in self.children else ""
+        signup = self.signup.value.strip() if self.signup in self.children else ""
+        cap = self.cap.value.strip() if self.cap in self.children else ""
+        if cap and (not cap.isascii() or not cap.isdecimal() or not 2 <= int(cap) <= 32):
+            raise UserError("Wpisz limit od 2 do 32 drużyn.")
+        await self.acknowledge(interaction)
+        await self.view.cog.edit_tournament(
+            self.view.guild_id, self.view.tournament_id,
+            name=name if name != self.before["name"] else None,
+            description=description if description != self.before["description"] else None,
+            starts_at=parse_date(start, now) if start else None,
+            signup_until=parse_date(signup, now) if signup else None,
+            team_limit=int(cap) if cap and int(cap) != self.before["team_limit"] else None,
+        )
+        await self.view.update(interaction, "✅ Zapisano ustawienia turnieju.")
+
+
+class EditFormat(TournamentEditModal, title="Format rund i mapy"):
+    def __init__(self, view, tournament):
+        super().__init__(view)
+        self.before = (
+            f"BO{tournament['best_of']}",
+            ", ".join(f"{key}=BO{value}" for key, value in json.loads(tournament["round_formats_json"]).items()),
+            "tak" if tournament["third_place"] else "nie",
+            ", ".join(json.loads(tournament["maps_json"])),
+        )
+        self.base = discord.ui.TextInput(label="Domyślny format BO1 / BO3 / BO5", default=self.before[0], max_length=3)
+        self.rounds = discord.ui.TextInput(label="Formaty rund, minus usuwa wyjątki", required=False,
+                                           default=self.before[1], placeholder="r1=BO1,polfinal=BO3,final=BO5",
+                                           max_length=150)
+        self.bronze = discord.ui.TextInput(label="Mecz o 3. miejsce, tak lub nie", default=self.before[2], max_length=3)
+        self.maps = discord.ui.TextInput(label="Mapy, minus przywraca pulę serwera", default=self.before[3], required=False,
+                                         style=discord.TextStyle.paragraph, max_length=640)
+        for item in (self.base, self.rounds, self.bronze, self.maps):
+            self.add_item(item)
+
+    async def on_submit(self, interaction):
+        base = self.base.value.strip().upper()
+        bronze = self.bronze.value.strip().casefold()
+        if base not in {"BO1", "BO3", "BO5", "1", "3", "5"}:
+            raise UserError("Wpisz BO1, BO3 albo BO5.")
+        if bronze not in {"tak", "nie"}:
+            raise UserError("Przy meczu o trzecie miejsce wpisz „tak” albo „nie”.")
+        rounds = self.rounds.value.strip()
+        maps = self.maps.value.strip()
+        await self.acknowledge(interaction)
+        await self.view.cog.change_format(
+            self.view.guild_id, self.view.tournament_id,
+            best_of=int(base[-1]) if base[-1] != self.before[0][-1] else None,
+            rundy=rounds if rounds and rounds != self.before[1] else None,
+            bronze=(bronze == "tak") if bronze != self.before[2] else None,
+            mapy=maps if maps and maps != self.before[3] else None,
+        )
+        await self.view.update(interaction, "✅ Zapisano format i pulę map.")
+
+
+class SwapTeams(TournamentEditModal, title="Zamień drużyny pierwszej rundy"):
+    first = discord.ui.TextInput(label="Pierwszy mecz (A lewa, B prawa)", placeholder="np. 12 A", max_length=24)
+    second = discord.ui.TextInput(label="Drugi mecz i strona", placeholder="np. 14 B", max_length=24)
+
+    @staticmethod
+    def position(text):
+        value = "".join(text.upper().split()).lstrip("#")
+        match_id, side = value[:-1], value[-1:]
+        if (side not in {"A", "B"} or not match_id.isascii() or not match_id.isdecimal()
+                or not 1 <= int(match_id) <= 2**63 - 1):
+            raise UserError("Podaj numer meczu i stronę A albo B, np. `12 A`.")
+        return int(match_id), side
+
+    async def on_submit(self, interaction):
+        first = self.position(self.first.value)
+        second = self.position(self.second.value)
+        await self.acknowledge(interaction)
+        await self.view.cog.swap_teams(self.view.guild_id, self.view.tournament_id, *first, *second)
+        await self.view.update(interaction, "✅ Zamieniono drużyny w drabince.")
+
+
+class ForfeitMatch(TournamentEditModal, title="Przyznaj walkower"):
+    winner = discord.ui.TextInput(label="Zwycięska strona, A lub B", max_length=1)
+    reason = discord.ui.TextInput(label="Powód", style=discord.TextStyle.paragraph, max_length=200)
+
+    def __init__(self, view, match_id):
+        super().__init__(view)
+        self.match_id = match_id
+
+    async def on_submit(self, interaction):
+        winner = self.winner.value.strip().upper()
+        if winner not in {"A", "B"}:
+            raise UserError("Wpisz zwycięską stronę A lub B.")
+        await self.acknowledge(interaction)
+        await self.view.cog.forfeit(self.view.guild_id, self.view.tournament_id, self.match_id,
+                                    winner, self.reason.value.strip())
+        await self.view.update(interaction, f"🏁 Zapisano walkower w meczu **#{self.match_id}**. Wygrywa strona **{winner}**.")
+
+
+class ConnectionDetails(TournamentEditModal, title="Dane do prywatnego lobby"):
+    details = discord.ui.TextInput(label="Dane połączenia", style=discord.TextStyle.paragraph,
+                                    placeholder="Adres, hasło lub instrukcja połączenia", max_length=800)
+
+    def __init__(self, view, match_id):
+        super().__init__(view)
+        self.match_id = match_id
+
+    async def on_submit(self, interaction):
+        await self.acknowledge(interaction)
+        thread_id = await self.view.cog.send_connection(interaction, self.view.tournament_id, self.match_id,
+                                                         self.details.value.strip())
+        url = f"https://discord.com/channels/{self.view.guild_id}/{thread_id}"
+        await self.view.update(interaction, f"🔐 Opublikowano dane w [prywatnym lobby]({url}).")

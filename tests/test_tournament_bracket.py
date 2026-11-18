@@ -103,6 +103,21 @@ class TournamentBracketTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in initial], [row["id"] for row in updated])
         self.assertEqual([match_best_of(tournament, row) for row in updated], [3, 3, 5])
 
+    def test_shifting_tournament_keeps_the_individual_match_offsets_and_byes(self):
+        initial = self.generate()
+        with self.db:
+            self.bracket.reschedule(1, initial[1]["id"], 1100)
+            scheduled = {row["id"]: row["scheduled_at"] for row in self.bracket.matches(1)}
+            with self.assertRaisesRegex(UserError, "przeszłości"):
+                self.bracket.shift_schedule(1, -101, now=1000)
+            self.assertEqual({row["id"]: row["scheduled_at"] for row in self.bracket.matches(1)}, scheduled)
+            moved = self.bracket.shift_schedule(1, 600, now=1000)
+        pending = {match_id for match_id, starts in scheduled.items() if starts is not None}
+        self.assertEqual(set(moved), pending)
+        self.assertEqual({row["id"]: row["scheduled_at"] for row in self.bracket.matches(1)},
+                         {match_id: starts + 600 if match_id in pending else None
+                          for match_id, starts in scheduled.items()})
+
     def test_bronze_gets_semifinal_losers_and_can_finish_after_final(self):
         self.tournament = dict(self.tournament, third_place=1)
         first, second, final, bronze = self.generate(range(1, 5))

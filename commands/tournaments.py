@@ -3,7 +3,6 @@ import asyncio
 import json
 import logging
 from random import SystemRandom
-from typing import Literal
 from weakref import WeakValueDictionary
 
 import aiohttp
@@ -15,12 +14,14 @@ from utils.common import UserError, admin, defer, log_error, reply
 from utils.style import card
 from .giveaway import parse_date
 from .tournament_bracket import TournamentBracket, parse_round_formats
+from .tournament_defaults_ui import TournamentDefaultsView
+from .tournament_info import tournament_info_embed
 from .tournament_lobby import TournamentLobby
 from .tournament_match import TournamentMatches
 from .tournament_ready import REMINDER_SECONDS, TournamentReadiness
 from .tournament_store import TournamentStore, parse_maps
 from .tournament_teams import TournamentTeams
-from .tournament_ui import (SECTION, TOURNAMENT_STATUS, TournamentAdminView, TournamentPanel,
+from .tournament_ui import (SECTION, TOURNAMENT_STATUS, TournamentAdminView, TournamentDetailsView, TournamentListView, TournamentPanel,
                             bracket_embed, link, safe_name, tour_embed)
 
 
@@ -72,6 +73,15 @@ class Tournaments(commands.Cog):
 
     def team_names(self, tournament_id):
         return dict(self.bot.db.execute("SELECT id,name FROM tournament_teams WHERE tournament_id=?", (tournament_id,)))
+
+    def render_info(self, tournament):
+        tournament_id = tournament["id"]
+        teams = self.bot.db.execute("""SELECT t.id,t.name,COUNT(m.user_id) AS member_count
+            FROM tournament_teams t LEFT JOIN tournament_team_members m ON m.team_id=t.id
+            WHERE t.tournament_id=? GROUP BY t.id ORDER BY t.id""", (tournament_id,)).fetchall()
+        return tournament_info_embed(tournament, teams, now=self.store.now(),
+                                     placements=self.bracket.placements(tournament_id),
+                                     active_matches=self.bracket.active(tournament_id))
 
     def render_bracket(self, tournament):
         tournament_id = tournament["id"]
@@ -323,7 +333,7 @@ class Tournaments(commands.Cog):
                            druzyny="Maksymalna liczba drużyn", odstep_min="Odstęp między blokami meczów",
                            kanal="Kanał paneli, domyślnie bieżący", auto="Uruchamiaj mecze po potwierdzeniu obu kapitanów",
                            rundy="Np. r1=BO1,polfinal=BO3,final=BO5",
-                           trzecie_miejsce="Zaplanuj mecz przegranych półfinalistów")
+                           trzecie_miejsce="Zaplanuj mecz przegranych półfinalistów", opis="Informacje lub zasady turnieju")
     @app_commands.choices(tryb=[app_commands.Choice(name=f"{i}v{i}", value=i) for i in range(1, 6)],
                           format=[app_commands.Choice(name=f"BO{i}", value=i) for i in (1, 3, 5)])
     async def create(self, interaction: discord.Interaction, nazwa: app_commands.Range[str, 1, 80], tryb: int,
@@ -331,7 +341,8 @@ class Tournaments(commands.Cog):
                      zapisy_do: app_commands.Range[str, 1, 40] | None = None,
                      druzyny: app_commands.Range[int, 2, 32] = 16, odstep_min: app_commands.Range[int, 5, 180] | None = None,
                      kanal: discord.TextChannel | None = None, auto: bool = True,
-                     rundy: app_commands.Range[str, 1, 150] | None = None, trzecie_miejsce: bool = False):
+                     rundy: app_commands.Range[str, 1, 150] | None = None, trzecie_miejsce: bool = False,
+                     opis: app_commands.Range[str, 1, 400] | None = None):
         require_admin(interaction)
         channel = kanal or interaction.channel
         if not isinstance(channel, discord.TextChannel) or not channel.permissions_for(interaction.user).view_channel:
@@ -349,7 +360,7 @@ class Tournaments(commands.Cog):
         await defer(interaction)
         tournament = self.store.create(interaction.guild_id, channel.id, interaction.user.id, nazwa, tryb, format,
                                        starts_at, deadline, druzyny, 60 * (odstep_min or DEFAULT_MATCH_MINUTES[format]), auto,
-                                       round_formats=formats, third_place=trzecie_miejsce)
+                                       round_formats=formats, third_place=trzecie_miejsce, description=opis or "")
         tournament_id = tournament["id"]
         async with self.lock(tournament_id):
             await self.sync_public(self.store.by_id(tournament_id))
@@ -362,33 +373,46 @@ class Tournaments(commands.Cog):
 
     @group.command(name="lista", description="Zobacz turnieje na serwerze")
     async def list_tournaments(self, interaction: discord.Interaction):
-        lines = []
+        await self.show_list(interaction)
+
+    async def show_list(self, interaction):
+        lines, visible = [], []
         for tournament in self.store.recent(interaction.guild_id):
             channel = interaction.guild.get_channel(tournament["channel_id"])
             if channel is None or not channel.permissions_for(interaction.user).view_channel:
                 continue
+            visible.append(tournament)
             tournament_id, size = tournament["id"], tournament["team_size"]
             name = safe_name(tournament["name"], 42)
             state = TOURNAMENT_STATUS[tournament["status"]][0]
-            message_id = tournament["bracket_message_id"] or tournament["message_id"]
-            source = f" · [Panel]({link(tournament, message_id)})" if message_id else ""
             lines.append(f"**#{tournament_id} · {name}**\n{size}v{size} · BO{tournament['best_of']} · "
-                         f"{state} · <t:{tournament['starts_at']}:f>{source}")
+                         f"{state} · <t:{tournament['starts_at']}:f>")
         embed = card(SECTION, title="🏆 Turnieje serwera", description="\n\n".join(lines) or "Brak turniejów.")
-        await reply(interaction, embed=embed)
+        view = TournamentListView(self, interaction, visible) if visible or admin(interaction) else None
+        await reply(interaction, embed=embed, view=view)
 
     @group.command(name="panel", description="Otwórz turniej, jego drabinkę i panel administracji")
-    @app_commands.describe(numer="Numer turnieju z publicznego panelu lub listy")
-    async def panel(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1]):
+    @app_commands.describe(numer="Numer turnieju. Puste pole otwiera wybór.")
+    async def panel(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1] | None = None):
+        if numer is None:
+            await self.show_list(interaction)
+        else:
+            await self.show_panel(interaction, numer)
+
+    async def show_panel(self, interaction, numer):
         tournament = self.store.get(interaction.guild_id, numer)
         if admin(interaction):
             view = TournamentAdminView(self, interaction, numer)
             await reply(interaction, embed=view.render(), view=view)
             return
+        await self.show_details(interaction, tournament)
+
+    async def show_details(self, interaction, tournament, *, bracket=False, update=False):
         channel = interaction.guild.get_channel(tournament["channel_id"])
         if channel is None or not channel.permissions_for(interaction.user).view_channel:
             raise UserError("Nie masz dostępu do kanału tego turnieju.")
-        view = discord.ui.View()
+        numer = tournament["id"]
+        view = TournamentDetailsView(self, interaction, tournament, bracket=bracket)
         if tournament["message_id"]:
             view.add_item(discord.ui.Button(label="Otwórz panel turnieju", url=link(tournament, tournament["message_id"])))
         team = self.teams.team_for(numer, interaction.user.id)
@@ -401,145 +425,145 @@ class Tournaments(commands.Cog):
                     view.add_item(discord.ui.Button(label=f"Prywatne lobby · mecz #{match['id']}",
                         url=f"https://discord.com/channels/{tournament['guild_id']}/{thread_id}"))
                 break
-        embed = self.render_bracket(tournament) if tournament["status"] != "signup" else self.render_public(tournament)[0]
-        await reply(interaction, embed=embed, view=view if view.children else None)
+        embed = self.render_bracket(tournament) if bracket else self.render_info(tournament)
+        if update:
+            await interaction.response.edit_message(embed=embed, view=view, allowed_mentions=NO_MENTIONS)
+        else:
+            await reply(interaction, embed=embed, view=view)
 
-    @group.command(name="zamien", description="Zamień dwie drużyny w parach pierwszej rundy przed startem")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(numer="Numer turnieju", mecz1="Pierwszy numer meczu z drabinki",
-                           strona1="A to drużyna po lewej, B po prawej",
-                           mecz2="Drugi numer meczu z drabinki", strona2="A to drużyna po lewej, B po prawej")
-    async def swap_command(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1],
-                           mecz1: app_commands.Range[int, 1], strona1: Literal["A", "B"],
-                           mecz2: app_commands.Range[int, 1], strona2: Literal["A", "B"]):
-        require_admin(interaction)
-        await defer(interaction)
-        async with self.lock(numer):
-            tournament = self.store.get(interaction.guild_id, numer)
+    async def edit_tournament(self, guild_id, tournament_id, *, name=None, description=None, starts_at=None,
+                              signup_until=None, team_limit=None):
+        async with self.lock(tournament_id):
+            prior = self.store.get(guild_id, tournament_id)
+            with self.bot.db:
+                tournament = self.store.edit(prior, name=name, description=description, starts_at=starts_at,
+                                             signup_until=signup_until, team_limit=team_limit)
+                if tournament["revision"] == prior["revision"]:
+                    return tournament
+                delta = tournament["starts_at"] - prior["starts_at"]
+                shifted = self.bracket.shift_schedule(tournament_id, delta, now=self.store.now()) if delta else []
+                for match_id in shifted:
+                    self.readiness.reset(match_id)
+                if tournament["name"] != prior["name"]:
+                    self.bot.db.execute("""UPDATE tournament_matches SET dirty=1,revision=revision+1
+                        WHERE tournament_id=? AND status IN ('veto','live')""", (tournament_id,))
+            await self.close_reset_checkins(tournament, shifted, reason="📅 Zmieniono start turnieju.")
+            await self.sync_public(tournament)
+            return self.store.get(guild_id, tournament_id)
+
+    async def close_reset_checkins(self, tournament, matches, *, reason):
+        for match_id in matches:
+            current = self.readiness.get(match_id)
+            if current and current["message_id"]:
+                match = self.bracket.get(tournament["id"], match_id)
+                if match["status"] == "ready":
+                    await self.readiness.close(tournament, match, reason=f"{reason} Gotowość zostanie otwarta ponownie.")
+
+    async def swap_teams(self, guild_id, tournament_id, match1, side1, match2, side2):
+        async with self.lock(tournament_id):
+            tournament = self.store.get(guild_id, tournament_id)
             if tournament["status"] != "scheduled":
                 raise UserError("Pary zmienisz między zamknięciem zapisów a pierwszym meczem.")
             with self.bot.db:
-                self.bracket.swap(numer, mecz1, strona1.lower(), mecz2, strona2.lower())
-                for match in self.bracket.matches(numer):
-                    self.readiness.reset(match["id"])
-            self.store.touch(numer)
-            await self.sync_public(self.store.by_id(numer))
-        await reply(interaction, "✅ Drabinka została przeliczona po zamianie drużyn.")
+                self.bracket.swap(tournament_id, match1, side1.lower(), match2, side2.lower())
+                match_ids = [match["id"] for match in self.bracket.matches(tournament_id)]
+                for match_id in match_ids:
+                    self.readiness.reset(match_id)
+            self.store.touch(tournament_id)
+            await self.close_reset_checkins(tournament, match_ids, reason="🔁 Zmieniono pary w drabince.")
+            await self.sync_public(self.store.get(guild_id, tournament_id))
 
-    @group.command(name="format", description="Sprawdź lub zmień format rund przed pierwszym meczem")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(numer="Numer turnieju", seria="Domyślny format",
-                           rundy="Np. r1=BO1,polfinal=BO3,final=BO5. Wpisz - aby wyczyścić wyjątki.",
-                           trzecie_miejsce="Włącz lub wyłącz mecz o brąz")
-    @app_commands.choices(seria=[app_commands.Choice(name=f"BO{i}", value=i) for i in (1, 3, 5)])
-    async def format_command(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1],
-                             seria: int | None = None, rundy: app_commands.Range[str, 1, 150] | None = None,
-                             trzecie_miejsce: bool | None = None):
-        require_admin(interaction)
-        await defer(interaction)
-        async with self.lock(numer):
-            tournament = self.store.get(interaction.guild_id, numer)
-            changed = any(value is not None for value in (seria, rundy, trzecie_miejsce))
-            if changed:
-                if tournament["status"] not in {"signup", "scheduled"}:
-                    raise UserError("Format można zmienić do rozpoczęcia pierwszego meczu.")
-                base = seria or tournament["best_of"]
-                maps = json.loads(tournament["maps_json"])
-                overrides = (parse_round_formats("" if rundy == "-" else rundy, maps, default=base)
-                             if rundy is not None else json.loads(tournament["round_formats_json"]))
-                bronze = bool(tournament["third_place"]) if trzecie_miejsce is None else trzecie_miejsce
-                with self.bot.db:
-                    self.store.set_format(numer, base, overrides, bronze)
-                    tournament = self.store.by_id(numer)
-                    if tournament["status"] == "scheduled":
-                        self.bracket.reconfigure(tournament)
-                        for match in self.bracket.matches(numer):
-                            self.readiness.reset(match["id"])
-                await self.sync_public(self.store.by_id(numer))
-            overrides = json.loads(tournament["round_formats_json"])
-            formats = " · ".join(f"{key.upper()} BO{value}" for key, value in overrides.items())
-            embed = card(SECTION, title=f"🎛️ Format turnieju #{numer}", description=f"Domyślnie **BO{tournament['best_of']}**")
-            if formats:
-                embed.add_field(name="Wyjątki", value=formats, inline=False)
-            embed.add_field(name="Mecz o brąz", value="Włączony przy co najmniej 4 pełnych drużynach"
-                            if tournament["third_place"] else "Wyłączony", inline=False)
-        await reply(interaction, embed=embed)
+    async def change_format(self, guild_id, tournament_id, *, best_of=None, rundy=None, bronze=None, mapy=None):
+        async with self.lock(tournament_id):
+            tournament = self.store.get(guild_id, tournament_id)
+            if tournament["status"] not in {"signup", "scheduled"}:
+                raise UserError("Format można zmienić do rozpoczęcia pierwszego meczu.")
+            base = tournament["best_of"] if best_of is None else best_of
+            prior_pool = json.loads(tournament["maps_json"])
+            pool = prior_pool
+            if mapy is not None:
+                pool = self.store.maps(guild_id) if mapy.strip() == "-" else parse_maps(mapy)
+            prior_overrides = json.loads(tournament["round_formats_json"])
+            overrides = (parse_round_formats(rundy, pool, default=base) if rundy is not None else
+                         prior_overrides)
+            third_place = bool(tournament["third_place"]) if bronze is None else bronze
+            if (base == tournament["best_of"] and pool == prior_pool and overrides == prior_overrides
+                    and third_place == tournament["third_place"]):
+                return tournament
+            match_ids = []
+            with self.bot.db:
+                tournament = self.store.set_format(tournament_id, base, overrides, third_place, maps=pool)
+                if tournament["status"] == "scheduled":
+                    self.bracket.reconfigure(tournament)
+                    match_ids = [match["id"] for match in self.bracket.matches(tournament_id)]
+                    for match_id in match_ids:
+                        self.readiness.reset(match_id)
+            await self.close_reset_checkins(tournament, match_ids, reason="🗺️ Zmieniono ustawienia meczów.")
+            await self.sync_public(tournament)
+            return self.store.get(guild_id, tournament_id)
 
-    @group.command(name="walkower", description="Przyznaj zwycięstwo walkowerem i zaktualizuj drabinkę")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(numer="Numer turnieju", mecz="Numer meczu", zwyciezca="Strona zwycięzcy z drabinki",
-                           powod="Uzasadnienie walkowera")
-    async def forfeit_command(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1],
-                              mecz: app_commands.Range[int, 1], zwyciezca: Literal["A", "B"],
-                              powod: app_commands.Range[str, 1, 200]):
-        require_admin(interaction)
-        reason = powod.strip()
+    async def forfeit(self, guild_id, tournament_id, match_id, winner_side, reason):
+        reason = reason.strip()
         if not reason:
             raise UserError("Podaj powód walkowera.")
-        await defer(interaction)
-        async with self.lock(numer):
-            tournament = self.store.get(interaction.guild_id, numer)
+        side = winner_side.lower()
+        if side not in {"a", "b"}:
+            raise UserError("Wskaż stronę A lub B.")
+        async with self.lock(tournament_id):
+            tournament = self.store.get(guild_id, tournament_id)
             if tournament["status"] not in {"scheduled", "running"}:
                 raise UserError("Walkower jest dostępny w otwartym turnieju.")
-            async with self.match.lock(mecz):
-                match = self.bracket.get(numer, mecz)
+            async with self.match.lock(match_id):
+                match = self.bracket.get(tournament_id, match_id)
                 with self.bot.db:
-                    champion = self.bracket.forfeit(match, match[f"team_{zwyciezca.lower()}_id"], reason)
+                    champion = self.bracket.forfeit(match, match[f"team_{side}_id"], reason)
                     if champion is not None:
-                        self.bot.db.execute("UPDATE tournaments SET champion_team_id=? WHERE id=?", (champion, numer))
-                    self.store.update_state(numer, "finished" if champion is not None else "running")
+                        self.bot.db.execute("UPDATE tournaments SET champion_team_id=? WHERE id=?", (champion, tournament_id))
+                    self.store.update_state(tournament_id, "finished" if champion is not None else "running")
             if match["started_at"]:
-                await self.match.refresh(numer, mecz)
+                await self.match.refresh(tournament_id, match_id)
             await self.readiness.close(tournament, match, reason="Mecz rozstrzygnięty walkowerem.")
-        await self.after_result(numer, mecz)
-        await reply(interaction, f"🏁 Zapisano walkower w meczu **#{mecz}**. Wygrywa strona **{zwyciezca}**.")
+        await self.after_result(tournament_id, match_id)
 
-    @group.command(name="polaczenie", description="Wyślij dane serwera CS2 wyłącznie do prywatnego lobby")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(numer="Numer turnieju", mecz="Numer meczu", dane="Adres, hasło lub instrukcja połączenia")
-    async def connection_command(self, interaction: discord.Interaction, numer: app_commands.Range[int, 1],
-                                 mecz: app_commands.Range[int, 1], dane: app_commands.Range[str, 1, 800]):
+    async def send_connection(self, interaction, tournament_id, match_id, details):
         require_admin(interaction)
-        if not dane.strip():
+        if not details.strip():
             raise UserError("Podaj dane połączenia z serwerem.")
-        await defer(interaction)
-        async with self.lock(numer):
-            tournament = self.store.get(interaction.guild_id, numer)
-            match = self.bracket.get(numer, mecz)
+        async with self.lock(tournament_id):
+            tournament = self.store.get(interaction.guild_id, tournament_id)
+            match = self.bracket.get(tournament_id, match_id)
             if tournament["status"] != "running" or match["status"] not in {"veto", "live"}:
                 raise UserError("Dane wyślesz po uruchomieniu meczu i utworzeniu prywatnego lobby.")
-            thread_id = await self.lobby.connection(interaction, tournament, match, dane.strip())
-        await reply(interaction, f"🔐 Dane opublikowano w [prywatnym lobby](https://discord.com/channels/"
-                                 f"{interaction.guild_id}/{thread_id}).")
+            return await self.lobby.connection(interaction, tournament, match, details.strip())
 
-    @app_commands.command(name="turniej-ustawienia", description="Ustaw pulę map i kategorię pokoi turniejowych")
-    @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(mapy="Nazwy map oddzielone przecinkami. Puste pole pokazuje pulę.",
-                           domyslne="Przywróć przykładową pulę", kategoria="Kategoria tymczasowych pokoi głosowych")
-    async def settings(self, interaction: discord.Interaction, mapy: app_commands.Range[str, 1, 640] | None = None,
-                       domyslne: bool = False, kategoria: discord.CategoryChannel | None = None,
-                       domyslna_kategoria: bool = False):
+    async def show_defaults(self, interaction):
         require_admin(interaction)
-        if mapy and domyslne:
-            raise UserError("Wpisz własną pulę albo wybierz przywrócenie przykładowej.")
-        if kategoria and domyslna_kategoria:
-            raise UserError("Wybierz kategorię albo przywróć używanie kategorii kanału turnieju.")
-        if domyslne:
+        await reply(interaction, embed=self.render_defaults(interaction.guild_id),
+                    view=TournamentDefaultsView(self, interaction))
+
+    def set_default_maps(self, interaction, maps):
+        require_admin(interaction)
+        if maps is None:
             with self.bot.db:
                 self.bot.db.execute("DELETE FROM tournament_settings WHERE guild_id=?", (interaction.guild_id,))
-        elif mapy:
-            self.store.set_maps(interaction.guild_id, parse_maps(mapy))
-        if kategoria or domyslna_kategoria:
-            self.lobby.set_category(interaction.guild_id, kategoria.id if kategoria else None)
-        pool = self.store.maps(interaction.guild_id)
-        embed = card(SECTION, title=f"🗺️ Pula map · {len(pool)}",
+        else:
+            self.store.set_maps(interaction.guild_id, parse_maps(maps))
+
+    def set_default_category(self, interaction, category_id):
+        require_admin(interaction)
+        if category_id is not None and not isinstance(interaction.guild.get_channel(category_id), discord.CategoryChannel):
+            raise UserError("Wybierz istniejącą kategorię z tego serwera.")
+        self.lobby.set_category(interaction.guild_id, category_id)
+
+    def render_defaults(self, guild_id):
+        pool = self.store.maps(guild_id)
+        embed = card(SECTION, title=f"⚙️ Turnieje · domyślna pula {len(pool)} map",
                      description="\n".join(safe_name(item, 40) for item in pool))
-        category_id = self.lobby.category_id(interaction.guild_id)
+        category_id = self.lobby.category_id(guild_id)
         embed.add_field(name="Kategoria pokoi głosowych", value=f"<#{category_id}>" if category_id else
                         "Kategoria modułu głosowego lub kanału turnieju.", inline=False)
         embed.set_footer(text="Zmiana puli ma zastosowanie do nowo tworzonych turniejów.")
-        await reply(interaction, embed=embed)
+        return embed
 
 
 async def setup(bot):

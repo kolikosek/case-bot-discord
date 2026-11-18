@@ -43,7 +43,7 @@ HINTS = {
     "gramy": "Wybierz tryb, liczbę wolnych miejsc i godzinę. Bez opcji otworzysz ustawienia powiadomień o ekipach.",
     "wydarzenia": "Zobacz kalendarz i zapisz się z karty wydarzenia. Przy pełnej liście trafisz do rezerwy.",
     "pomysl": "Wyślij pomysł do omówienia. Członkowie głosują pod jego kartą, a administracja ustawia status.",
-    "turniej": "Dołącz na karcie zapisów lub zbierz drużynę. Drabinkę i przyciski organizatora otwiera /turniej panel.",
+    "turniej": "Wybierz turniej w /turniej lista. /turniej panel pokazuje informacje i drabinkę, a organizatorowi także przyciski edycji.",
 }
 
 

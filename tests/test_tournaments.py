@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from commands.tournament_ui import TournamentAdminView
+from commands.tournament_ui import EditFormat, EditTournament, TournamentAdminView
 from commands.tournaments import Tournaments
 from utils.common import UserError
 from utils.config import open_database
@@ -69,7 +69,7 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.cog.lobby, "thread_id", side_effect=lambda match_id: 200 + match_id), \
              patch("commands.tournaments.reply", new_callable=AsyncMock) as send:
             await self.cog.panel.callback(self.cog, interaction, event_id)
-        links = [item.url for item in send.await_args.kwargs["view"].children]
+        links = [item.url for item in send.await_args.kwargs["view"].children if item.url]
         self.assertEqual(links, [f"https://discord.com/channels/1/{200 + second['id']}"])
 
         self.now = third["scheduled_at"]
@@ -84,6 +84,48 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({row["id"] for row in self.cog.bracket.active(event_id)}, {second["id"], third["id"]})
         self.cog.lobby.close.assert_awaited_once()
         self.assertEqual(self.cog.lobby.close.await_args.args[1]["id"], first["id"])
+
+    async def test_admin_buttons_edit_the_tournament_and_refresh_public_details(self):
+        event = self.create(4)
+        event_id = event["id"]
+        await self.cog.close_signup(1, event_id)
+        before = self.cog.bracket.matches(event_id)
+        first = before[0]
+        self.cog.readiness.ensure_checkin(first, manual=True)
+        self.confirm_both(first["id"])
+        interaction = SimpleNamespace(guild_id=1, user=SimpleNamespace(id=99),
+                                      permissions=SimpleNamespace(administrator=True),
+                                      response=SimpleNamespace(send_modal=AsyncMock(), defer=AsyncMock()),
+                                      edit_original_response=AsyncMock())
+        view = TournamentAdminView(self.cog, interaction, event_id)
+        self.addCleanup(view.stop)
+        view.render()
+        await view.settings.callback(interaction)
+        form = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(form, EditTournament)
+        form.name._value, form.description._value, form.start._value = "Puchar finałowy", "Zasady serwera.", "10m"
+        interaction.permissions.administrator = False
+        with self.assertRaises(UserError):
+            await form.on_submit(interaction)
+        interaction.permissions.administrator = True
+        await form.on_submit(interaction)
+        after = self.cog.bracket.matches(event_id)
+        self.assertEqual([row["scheduled_at"] + 480 for row in before], [row["scheduled_at"] for row in after])
+        self.assertEqual(self.cog.readiness.confirmed(first["id"]), (False, False))
+
+        await view.format.callback(interaction)
+        form = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(form, EditFormat)
+        form.maps._value = "Mirage, Inferno, Ancient"
+        form.rounds._value = "final=BO3"
+        await form.on_submit(interaction)
+        updated = self.cog.store.by_id(event_id)
+        self.assertEqual(self.cog.bracket.matches(event_id)[-1]["best_of"], 3)
+        self.assertEqual(self.cog.store.maps(1), ["Mirage"])
+        info = self.cog.render_info(updated)
+        self.assertIn("Puchar finałowy", info.title)
+        self.assertIn("Zasady serwera.", info.description)
+        self.assertIn("Finał **BO3**", next(field.value for field in info.fields if field.name == "Formaty rund"))
 
     async def test_maximum_bracket_and_administration_menu_fit_discord(self):
         event = self.create(32)

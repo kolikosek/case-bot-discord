@@ -289,6 +289,18 @@ class TournamentBracket:
         )
         return self.get(tournament_id, match_id)
 
+    def shift_schedule(self, tournament_id, delta, *, now):
+        if not delta:
+            return []
+        matches = self.db.execute("""SELECT id,scheduled_at FROM tournament_matches
+            WHERE tournament_id=? AND status IN ('waiting','ready') AND scheduled_at IS NOT NULL
+            ORDER BY scheduled_at,id""", (tournament_id,)).fetchall()
+        if matches and matches[0]["scheduled_at"] + delta < now:
+            raise UserError("Po przesunięciu turnieju jeden z meczów wypadłby w przeszłości. Wybierz późniejszy start.")
+        self.db.executemany("""UPDATE tournament_matches SET scheduled_at=scheduled_at+?,revision=revision+1
+            WHERE id=?""", ((delta, match["id"]) for match in matches))
+        return [match["id"] for match in matches]
+
     def swap(self, tournament_id, match_a_id, side_a, match_b_id, side_b):
         if side_a not in ("a", "b") or side_b not in ("a", "b") or (match_a_id, side_a) == (match_b_id, side_b):
             raise UserError("Wskaż dwa różne miejsca w drabince.")
