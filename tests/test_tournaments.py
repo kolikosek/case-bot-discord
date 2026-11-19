@@ -190,3 +190,41 @@ class TournamentFlowTests(unittest.IsolatedAsyncioTestCase):
         view.render()
         self.assertFalse(view.start_match.disabled)
         self.assertEqual(sum(len(item.options) for item in view.children if hasattr(item, "options")), 31)
+
+    async def test_player_can_inspect_all_team_rosters_and_current_captain(self):
+        event = self.cog.store.create(1, 10, 99, "Puchar 2v2", 2, 1, self.now + 120, self.now + 90,
+                                      32, 300, True)
+        for captain in range(100, 132):
+            self.cog.teams.create_team(event["id"], 1, captain, f"Ekipa {captain}")
+        last = self.cog.teams.team_for(event["id"], 131)
+        invitation, _, _ = self.cog.teams.create_invitation(event["id"], 1, 131, 200)
+        self.cog.teams.decide(invitation["id"], 200, "accept")
+        access = SimpleNamespace(view_channel=True)
+        interaction = SimpleNamespace(guild_id=1, user=SimpleNamespace(id=88),
+                                      guild=SimpleNamespace(get_channel=lambda _: SimpleNamespace(
+                                          permissions_for=lambda member: access)),
+                                      permissions=SimpleNamespace(administrator=False),
+                                      response=SimpleNamespace(edit_message=AsyncMock()))
+        with patch("commands.tournaments.reply", new_callable=AsyncMock) as send:
+            await self.cog.show_panel(interaction, event["id"])
+        view = send.await_args.kwargs["view"]
+        menus = [item for item in view.children if hasattr(item, "options")]
+        self.assertEqual([len(menu.options) for menu in menus], [20, 12])
+        menus[1]._values = [str(last["id"])]
+        await menus[1].callback(interaction)
+        selected = interaction.response.edit_message.await_args.kwargs
+        roster = str(selected["embed"].to_dict())
+        self.assertIn("Ekipa 131", roster)
+        self.assertIn("<@131>", roster)
+        self.assertIn("<@200>", roster)
+        self.assertNotIn("<@100>", roster)
+        self.assertIn("Kapitan", roster)
+        self.assertEqual(selected["allowed_mentions"].to_dict()["parse"], [])
+        self.cog.teams.leave(event["id"], 1, 131)
+        await menus[1].callback(interaction)
+        roster = str(interaction.response.edit_message.await_args.kwargs["embed"].to_dict())
+        self.assertNotIn("<@131>", roster)
+        self.assertIn("<@200>", roster)
+        access.view_channel = False
+        with self.assertRaises(UserError):
+            await menus[1].callback(interaction)

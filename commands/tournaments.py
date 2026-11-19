@@ -16,7 +16,7 @@ from .giveaway import parse_date
 from .tournament_bracket import TournamentBracket, parse_round_formats
 from .tournament_defaults_ui import TournamentDefaultsView
 from .tournament_draw import TournamentDrawView, draw_embed
-from .tournament_info import tournament_info_embed, tournament_status
+from .tournament_info import team_roster_embed, tournament_info_embed, tournament_status
 from .tournament_lobby import TournamentLobby
 from .tournament_match import TournamentMatches
 from .tournament_ready import REMINDER_SECONDS, TournamentReadiness
@@ -78,11 +78,14 @@ class Tournaments(commands.Cog):
     def team_names(self, tournament_id):
         return dict(self.bot.db.execute("SELECT id,name FROM tournament_teams WHERE tournament_id=?", (tournament_id,)))
 
-    def render_info(self, tournament):
-        tournament_id = tournament["id"]
-        teams = self.bot.db.execute("""SELECT t.id,t.name,COUNT(m.user_id) AS member_count
+    def registered_teams(self, tournament_id):
+        return self.bot.db.execute("""SELECT t.id,t.name,t.captain_id,COUNT(m.user_id) AS member_count
             FROM tournament_teams t LEFT JOIN tournament_team_members m ON m.team_id=t.id
             WHERE t.tournament_id=? GROUP BY t.id ORDER BY t.id""", (tournament_id,)).fetchall()
+
+    def render_info(self, tournament):
+        tournament_id = tournament["id"]
+        teams = self.registered_teams(tournament_id)
         return tournament_info_embed(tournament, teams, now=self.store.now(),
                                      placements=self.bracket.placements(tournament_id),
                                      active_matches=self.bracket.active(tournament_id))
@@ -452,12 +455,18 @@ class Tournaments(commands.Cog):
             return
         await self.show_details(interaction, tournament)
 
-    async def show_details(self, interaction, tournament, *, bracket=False, update=False):
+    async def show_details(self, interaction, tournament, *, bracket=False, team_id=None, update=False):
         channel = interaction.guild.get_channel(tournament["channel_id"])
         if channel is None or not channel.permissions_for(interaction.user).view_channel:
             raise UserError("Nie masz dostępu do kanału tego turnieju.")
         numer = tournament["id"]
-        view = TournamentDetailsView(self, interaction, tournament, bracket=bracket)
+        teams = self.registered_teams(numer)
+        selected = None
+        if team_id is not None:
+            selected = next((team for team in teams if team["id"] == team_id), None)
+            if selected is None:
+                raise UserError("Tej drużyny już nie ma w tym turnieju. Otwórz ponownie informacje.")
+        view = TournamentDetailsView(self, interaction, tournament, teams=teams, bracket=bracket, team_id=team_id)
         if tournament["message_id"]:
             view.add_item(discord.ui.Button(label="Otwórz panel turnieju", url=link(tournament, tournament["message_id"])))
         team = self.teams.team_for(numer, interaction.user.id)
@@ -470,7 +479,10 @@ class Tournaments(commands.Cog):
                     view.add_item(discord.ui.Button(label=f"Prywatne lobby · mecz #{match['id']}",
                         url=f"https://discord.com/channels/{tournament['guild_id']}/{thread_id}"))
                 break
-        embed = self.render_bracket(tournament) if bracket else self.render_info(tournament)
+        if selected is not None:
+            embed = team_roster_embed(tournament, selected, self.teams.members(team_id))
+        else:
+            embed = self.render_bracket(tournament) if bracket else self.render_info(tournament)
         if update:
             await interaction.response.edit_message(embed=embed, view=view, allowed_mentions=NO_MENTIONS)
         else:

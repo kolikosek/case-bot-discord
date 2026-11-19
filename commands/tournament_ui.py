@@ -142,12 +142,15 @@ class TournamentPanel(SafeView):
 
 
 class TournamentDetailsView(SafeView):
-    def __init__(self, cog, interaction, tournament, *, bracket=False):
+    def __init__(self, cog, interaction, tournament, *, teams, bracket=False, team_id=None):
         super().__init__(timeout=300)
         self.cog, self.guild_id, self.owner_id = cog, interaction.guild_id, interaction.user.id
         self.tournament_id = tournament["id"]
-        self.info.disabled = not bracket
+        self.info.disabled = not bracket and team_id is None
         self.bracket.disabled = bracket or tournament["status"] == "signup" or tournament["draw_status"] == "pending"
+        for offset in range(0, len(teams), 20):
+            self.add_item(TournamentTeamSelect(teams[offset:offset + 20], tournament["team_size"],
+                                               team_id, row=1 + offset // 20))
 
     async def interaction_check(self, interaction):
         if interaction.guild_id != self.guild_id or interaction.user.id != self.owner_id:
@@ -163,6 +166,22 @@ class TournamentDetailsView(SafeView):
     async def bracket(self, interaction, button):
         tournament = self.cog.store.get(self.guild_id, self.tournament_id)
         await self.cog.show_details(interaction, tournament, bracket=True, update=True)
+
+
+class TournamentTeamSelect(discord.ui.Select):
+    def __init__(self, teams, size, selected, *, row):
+        super().__init__(placeholder="Sprawdź skład drużyny" if row == 1 else "Sprawdź kolejne drużyny",
+                         row=row, options=[
+                             discord.SelectOption(label=f"#{team['id']} · {short_name(team['name'], 80)}",
+                                                  description=f"Gracze {team['member_count']}/{size}",
+                                                  value=str(team["id"]), default=team["id"] == selected)
+                             for team in teams
+                         ])
+
+    async def callback(self, interaction):
+        view = self.view
+        tournament = view.cog.store.get(view.guild_id, view.tournament_id)
+        await view.cog.show_details(interaction, tournament, team_id=int(self.values[0]), update=True)
 
 
 class TournamentListSelect(discord.ui.Select):
@@ -355,7 +374,7 @@ class TournamentAdminView(SafeView):
     @discord.ui.button(label="Informacje", emoji="ℹ️", row=4)
     async def info(self, interaction, button):
         tournament = self.cog.store.get(self.guild_id, self.tournament_id)
-        await reply(interaction, embed=self.cog.render_info(tournament))
+        await self.cog.show_details(interaction, tournament)
 
     @discord.ui.button(label="Ustawienia serwera", emoji="⚙️", row=4)
     async def defaults(self, interaction, button):

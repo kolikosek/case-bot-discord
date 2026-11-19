@@ -42,6 +42,23 @@ def team_label(value, limit=32):
     return escape_text(title)
 
 
+def team_roster_embed(tournament, team, member_ids):
+    members = list(member_ids)
+    captain_id = team["captain_id"]
+    size = tournament["team_size"]
+    complete = len(members) == size
+    embed = card(SECTION, title=f"👥 {team_label(team['name'], 80)}",
+                 description=f"Turniej **{escape_text(tournament['name'])}**",
+                 colour=SUCCESS if complete else WARNING)
+    embed.add_field(name="Kapitan", value=f"👑 <@{captain_id}>")
+    embed.add_field(name="Skład", value=f"**{len(members)}/{size}** · " + ("Kompletny" if complete else "Niepełny"))
+    players = [f"{'👑' if user_id == captain_id else '🎮'} <@{user_id}>"
+               + (" · kapitan" if user_id == captain_id else "") for user_id in members]
+    embed.add_field(name="Zawodnicy", value="\n".join(players) or "Brak zapisanych zawodników.", inline=False)
+    embed.set_footer(text=f"Turniej #{tournament['id']} · drużyna #{team['id']}")
+    return embed
+
+
 def tournament_info_embed(tournament, teams, *, now, placements, active_matches):
     size = tournament["team_size"]
     status, colour = tournament_status(tournament)
