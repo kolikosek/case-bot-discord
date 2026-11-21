@@ -42,7 +42,7 @@ Komendy są zebrane w grupach i dostępne w `/help`. Pozostałe działania obsł
 | Przewodnik i pulpit | `/start` — zasady, ekipy, pomoc i ustawienia powiadomień. `/moje` — prywatna lista Twoich zgłoszeń, bitew w poczekalni i ogłoszeń do potwierdzenia |
 | Ekipy CS2 | `/gramy` — utwórz kartę ekipy lub otwórz ustawienia powiadomień. `/config gramy` — kanał i rola powiadomień |
 | Kalendarz | `/wydarzenia lista`, `/wydarzenia utworz`, `/wydarzenia odwolaj` — zapisy i lista rezerwowa z karty wydarzenia |
-| Turnieje | `/turniej utworz`, `/turniej lista` i `/turniej panel` |
+| Turnieje | `/turniej utworz`, `/turniej lista`, `/turniej panel` i `/veto` |
 | Pomysły | `/pomysl dodaj` — publikacja i głosy. `/pomysl kanal` oraz `/pomysl status` — administracja |
 | Muzyka | `/music link`, `/music plik`, `/music kolejka`, `/music pauza`, `/music wznow`, `/music pomin`, `/music stop`, `/music status` — także przyciski odtwarzacza |
 | Ustawienia | `/config setup`, `/config show`, `/config logs`, `/config voice`, `/config oceny`, `/config odczyt`, `/config weryfikacja` — administrator |
@@ -70,6 +70,8 @@ Bot potrzebuje uprawnienia **Zarządzanie rolami**, roli wyżej od nadawanej ora
 - Ustaw tekstowy kanał pomysłów lub forum bez wymaganych tagów przez `/pomysl kanal`. Członkowie publikują przez `/pomysl dodaj` i mogą zmienić lub wycofać głos. Administrator używa `/pomysl status`, wybierając status i podając powód. Wdrożenie lub odrzucenie zamyka głosowanie.
 
 ## Turnieje CS2
+
+Samodzielne veto map bez turnieju uruchamia administrator komendą `/veto`. Wybierz serię BO1/BO3/BO5 oraz kapitanów stron A i B. Domyślnie bot użyje puli map serwera; pole `mapy` pozwala podać własną listę oddzieloną przecinkami. Kapitanowie na zmianę banują mapy, a następnie wybierają kolejność. Panel zapisuje stan w bazie i działa po restarcie.
 
 1. Domyślną pulę map i kategorię głosową ustawisz w `/turniej lista` → **Ustawienia serwera**. Pula może zawierać np. Mirage, Inferno, Nuke, Ancient, Dust II, Anubis i Train. BO1, BO3 i BO5 wymagają odpowiednio co najmniej 1, 3 i 5 map.
 2. `/turniej utworz` publikuje zapisy na wybranym kanale. Wybierz **1v1–5v5** i **BO1/BO3/BO5**. Godziny można podać jako np. `3h` lub `2027-01-15T20:00+01:00`. Przykład pól to `nazwa:Puchar tryb:2v2 format:BO3 start:3h zapisy_do:2h druzyny:8`. Limit to 32 drużyny. Nowa drabinka planuje do dwóch meczów na ten sam termin. Bloki są oddalone domyślnie o 45, 120 lub 180 minut zależnie od długości serii. Opcja `odstep_min` pozwala ustawić własny odstęp.

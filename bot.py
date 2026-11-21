@@ -18,7 +18,7 @@ EXTENSIONS = ("commands.admin", "commands.giveaway", "commands.economy", "comman
               "commands.casino", "commands.discipline", "commands.reputation", "commands.workshop", "commands.shop",
               "commands.ack_service", "commands.read_confirmations", "commands.music", "commands.verification",
               "commands.heists", "commands.lfg", "commands.events", "commands.suggestions", "commands.community",
-              "commands.tournaments")
+              "commands.tournaments", "commands.map_veto")
 DEFAULTS = {
     "giveaways_enabled": True,
     "tickets_enabled": True,
